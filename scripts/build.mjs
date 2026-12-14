@@ -24,7 +24,7 @@ function rewriteDeclarationExtensions(dir) {
     }
     if (!st.isFile() || !name.endsWith(".d.ts")) continue;
     const orig = readFileSync(abs, "utf8");
-    const rewritten = orig.replace(/(from\s+["']\.\.?\/[^"'\n]+)\.ts(["'])/g, "$1.js$2");
+    const rewritten = orig.replace(/((?:from\s+|import\s*\(\s*)["']\.\.?\/[^"'\n]+)\.ts(["'])/g, "$1.js$2");
     if (rewritten !== orig) {
       writeFileSync(abs, rewritten, "utf8");
     }

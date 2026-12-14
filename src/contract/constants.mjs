@@ -45,7 +45,7 @@ export const THEME_COMPATIBILITY = Object.freeze({
   publicSiteBuildContract: "static-document/v1",
 });
 
-export const THEME_STYLE_CSS_PROPERTIES = new Set([
+const STYLE_CSS_PROPERTIES_SET = new Set([
   "color",
   "background-color",
   "background-image",
@@ -65,6 +65,18 @@ export const THEME_STYLE_CSS_PROPERTIES = new Set([
   "border-width",
   "box-shadow",
 ]);
+
+export const THEME_STYLE_CSS_PROPERTIES = Object.freeze({
+  has: value => STYLE_CSS_PROPERTIES_SET.has(value),
+  get size() {
+    return STYLE_CSS_PROPERTIES_SET.size;
+  },
+  values: () => STYLE_CSS_PROPERTIES_SET.values(),
+  keys: () => STYLE_CSS_PROPERTIES_SET.keys(),
+  entries: () => STYLE_CSS_PROPERTIES_SET.entries(),
+  forEach: (callbackFn, thisArg) => STYLE_CSS_PROPERTIES_SET.forEach((v, k) => callbackFn.call(thisArg, v, k, THEME_STYLE_CSS_PROPERTIES)),
+  [Symbol.iterator]: () => STYLE_CSS_PROPERTIES_SET[Symbol.iterator](),
+});
 
 export const THEME_PRESET_CATEGORIES = Object.freeze([
   "color",

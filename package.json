@@ -13,6 +13,8 @@
     "src/contract/constants.mjs",
     "src/contract/constants.d.mts",
     "src/validator/validate-theme.mjs",
+    "src/validator/js-lexer.mjs",
+    "src/validator/content-block.mjs",
     "contracts",
     "LICENSE",
     "README.md"

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+
+import { THEME_STYLE_CSS_PROPERTIES } from "../src/contract/constants.mjs";
 
 import { defaultTheme } from "../src/themes/default/theme.ts";
 import {
@@ -68,7 +70,10 @@ test("validateThemeDefinition fails closed against contract, CSS, selector-injec
     ["theme_compatibility_invalid", tDef => { tDef.compatibility.bodyFormat = "other.blocks.v1"; }],
     ["theme_profiles_invalid", tDef => { tDef.profiles = ["static-document/v1", "static-document/v1"]; }],
     ["theme_parent_invalid", tDef => { tDef.parent = { themeId: "default", version: "1.0.0", releaseDigest: { profile: "wpx.theme-release.v2", algorithm: "sha-256", digest: "A".repeat(43) } }; }],
-    ["theme_required_template_missing", tDef => { delete tDef.templates["page"]; }],
+    ["theme_required_template_missing", tDef => {
+      delete tDef.templates["index"];
+      delete tDef.components["index"];
+    }],
     ["theme_declared_template_unmapped", tDef => {
       tDef.declaredTemplates.push({ key: "unmapped-page", title: { default: "Unmapped" }, postTypes: ["page"] });
     }],
@@ -156,6 +161,100 @@ test("validateThemeDefinition fails closed against contract, CSS, selector-injec
     ["theme_css_unresolved_var", tDef => {
       tDef.stylesheet += "\n.hero { outline-color: var(--undefined-token); }\n";
     }],
+    // MUST 1: Pattern block content validation (unsafe href, image src, extra block key)
+    ["theme_pattern_invalid", tDef => {
+      tDef.patterns.push({
+        key: "bad-link-pattern",
+        title: { default: "Bad Link" },
+        categories: ["marketing"],
+        inserter: true,
+        content: [{ type: "core/paragraph", version: 1, content: [{ type: "link", href: "javascript:alert(1)", text: "Click" }] }],
+      });
+    }],
+    ["theme_pattern_invalid", tDef => {
+      tDef.patterns.push({
+        key: "bad-image-pattern",
+        title: { default: "Bad Image" },
+        categories: ["marketing"],
+        inserter: true,
+        content: [{ type: "core/image", version: 1, src: "javascript:alert(1)", alt: "x" }],
+      });
+    }],
+    ["theme_pattern_invalid", tDef => {
+      tDef.patterns.push({
+        key: "bad-extra-prop-pattern",
+        title: { default: "Extra" },
+        categories: ["marketing"],
+        inserter: true,
+        content: [{ type: "core/separator", version: 1, html: "<script>alert(1)</script>" }],
+      });
+    }],
+    // MUST 2: settings.custom CSS & JSON protection
+    ["theme_settings_invalid", tDef => {
+      tDef.settings.custom.evil = "red;} body{color:red} </style><script>alert(1)</script>";
+    }],
+    ["theme_settings_invalid", tDef => {
+      tDef.settings.custom.fn = () => 1;
+    }],
+    ["theme_settings_invalid", tDef => {
+      tDef.settings.custom.nan = Number.NaN;
+    }],
+    ["theme_settings_invalid", tDef => {
+      tDef.settings.custom.huge = "a".repeat(300_000);
+    }],
+    ["theme_settings_invalid", tDef => {
+      tDef.settings.custom = "not-an-object";
+    }],
+    // SHOULD 4: Style scalars (;{}, </style) + CSS bypasses (escapes, image-set, raw newline in string)
+    ["theme_styles_invalid", tDef => {
+      tDef.styles.root.color.text = "red; color: blue";
+    }],
+    ["theme_styles_invalid", tDef => {
+      tDef.styles.root.color.text = "</style><script>alert(1)</script>";
+    }],
+    ["theme_css_escape_forbidden", tDef => {
+      tDef.stylesheet += "\n.hero { background-image: \\75rl(https://evil.example/a.png); }\n";
+    }],
+    ["theme_css_escape_forbidden", tDef => {
+      tDef.stylesheet += "\n.hero { colo\\72: red !important; }\n";
+    }],
+    ["theme_css_external_url_forbidden", tDef => {
+      tDef.stylesheet += '\n.hero { background-image: image-set("https://evil.example/a.png" 1x); }\n';
+    }],
+    ["theme_css_unterminated_string", tDef => {
+      tDef.stylesheet += '\n.hero { content: "line\nbreak"; }\n';
+    }],
+    // Auditor 2 bypass killers: string-desync "url(", url modifier, \f form-feed newline, styleVariations URL, closed root keys
+    ["theme_settings_invalid", tDef => {
+      tDef.settings.custom.evil = 'var(--a, "url(") url("https://evil.example/a.png")';
+    }],
+    ["theme_settings_invalid", tDef => {
+      tDef.settings.custom.evil = 'url("https://evil.example/a.png" crossorigin(anonymous))';
+    }],
+    ["theme_css_external_url_forbidden", tDef => {
+      tDef.stylesheet += '\n.a { content: "url("; } .b { background-image: url("https://evil.example/a.png"); }\n';
+    }],
+    ["theme_css_external_url_forbidden", tDef => {
+      tDef.stylesheet += '\n.a { content: "image-set("; } .b { background-image: image-set(url("https://evil.example/a.png") 1x); }\n';
+    }],
+    ["theme_css_external_url_forbidden", tDef => {
+      tDef.stylesheet += '\n.b { background-image: url("https://evil.example/a.png" crossorigin(anonymous)); }\n';
+    }],
+    ["theme_css_unterminated_string", tDef => {
+      tDef.stylesheet += '\n.a { content: "\f }} .evil { "; }\n';
+    }],
+    ["theme_css_important_forbidden", tDef => {
+      tDef.stylesheet += '\n.a { content: "\f ; color: red !important; "; }\n';
+    }],
+    ["theme_style_variation_invalid", tDef => {
+      tDef.styleVariations[0].styles.root.color.gradient = "url(https://evil.example/var.png)";
+    }],
+    ["theme_style_variation_invalid", tDef => {
+      tDef.styleVariations[0].settings.color.gradients = [{ slug: "bad", name: { default: "Bad" }, gradient: "url(https://evil.example/g.png)" }];
+    }],
+    ["theme_definition_invalid", tDef => {
+      tDef.extraUnknownField = true;
+    }],
   ];
 
   for (const [expectedCode, mutator] of cases) {
@@ -167,6 +266,92 @@ test("validateThemeDefinition fails closed against contract, CSS, selector-injec
       `Expected error "${expectedCode}", got: ${JSON.stringify(res.errors)}`,
     );
   }
+
+  // SHOULD 2: Reflect.ownKeys & enumerable data-property checks (Symbol, non-enumerable, getter component, array prop)
+  {
+    const nonEnum = cloneTheme(tDef => {
+      Object.defineProperty(tDef.compatibility, "hidden", { value: 1, enumerable: false });
+    });
+    assert.equal(validateThemeDefinition(nonEnum).ok, false);
+
+    const symMeta = cloneTheme(tDef => {
+      tDef.metadata[Symbol("hidden")] = "x";
+    });
+    assert.equal(validateThemeDefinition(symMeta).ok, false);
+
+    const getterComp = cloneTheme(tDef => {
+      const fn = tDef.components.index;
+      delete tDef.components.index;
+      Object.defineProperty(tDef.components, "index", { get: () => fn, enumerable: true });
+    });
+    assert.equal(validateThemeDefinition(getterComp).ok, false);
+
+    const pollutedArr = cloneTheme(tDef => {
+      tDef.profiles = Object.assign(["static-document/v1"], { extraProp: true });
+    });
+    assert.equal(validateThemeDefinition(pollutedArr).ok, false);
+  }
+
+  // SHOULD 3: Core-valid themes that must NOT be falsely refused (minimal root, dotted themeId,
+  // leading-zero version, var fallback, custom.constructor, empty categories/author, child theme)
+  {
+    const minimal = cloneTheme(tDef => {
+      tDef.themeId = "acme.editorial";
+      tDef.version = "01.0.0";
+      tDef.metadata.name = { default: "" };
+      tDef.metadata.author = "";
+      tDef.settings = { custom: { constructor: "1px" } };
+      tDef.styles = {};
+      tDef.styleVariations = [];
+      tDef.declaredTemplates = [];
+      tDef.templateParts = [];
+      tDef.menuLocations = [];
+      tDef.patternCategories = [];
+      tDef.patterns = [{
+        key: "plain-pat",
+        title: { default: "Plain" },
+        categories: [],
+        inserter: true,
+        content: [{ type: "core/paragraph", version: 1, content: [{ type: "text", value: "Ok" }] }],
+      }];
+      tDef.blockStyles = [];
+      tDef.templates = { index: "index", single_custom: "index" };
+      tDef.components = { index: defaultTheme.components.index };
+      tDef.stylesheet = ":root { color: var(--optional-missing, #111111); }\n";
+    });
+    const minRes = validateThemeDefinition(minimal);
+    assert.equal(minRes.ok, true, JSON.stringify(minRes));
+
+    const child = cloneTheme(tDef => {
+      tDef.themeId = "default.child";
+      tDef.parent = {
+        themeId: "default",
+        version: "3.1.0",
+        releaseDigest: { profile: "wpx.theme-release.v2", algorithm: "sha-256", digest: "A".repeat(43) },
+      };
+      tDef.templates = { page: "page" };
+      tDef.components = { page: defaultTheme.components.page };
+      tDef.declaredTemplates = [];
+      tDef.templateParts = [{ key: "header", title: { default: "Header" }, area: "header" }];
+      tDef.patternCategories = [];
+      tDef.patterns = [{
+        key: "child-pat",
+        title: { default: "Child" },
+        categories: ["marketing"],
+        inserter: true,
+        content: [{ type: "core/separator", version: 1 }],
+      }];
+      tDef.styles = {};
+      tDef.blockStyles = [];
+      tDef.stylesheet = ".is-style-parent-card { display: block; }\n";
+    });
+    const childRes = validateThemeDefinition(child);
+    assert.equal(childRes.ok, true, JSON.stringify(childRes));
+  }
+
+  // NIT: THEME_STYLE_CSS_PROPERTIES is genuinely immutable at runtime
+  assert.equal(Object.isFrozen(THEME_STYLE_CSS_PROPERTIES), true);
+  assert.equal(typeof THEME_STYLE_CSS_PROPERTIES.add, "undefined");
 
   // Prototype pollution guard via nested __proto__ in variation.settings leaves Object.prototype clean.
   const protoTheme = cloneTheme(tDef => {
@@ -190,17 +375,44 @@ test("validateThemeDefinition fails closed against contract, CSS, selector-injec
   assert.equal(redosRes.ok, true);
   assert.ok(performance.now() - t0 < 1000, "CSS scanning took too long (possible ReDoS)");
 
-  // Hostile symlink + forbidden import inside copied theme directory fails closed.
+  // Hostile source escapes & symlink inside copied themeDir fail closed (while symlinked ancestor succeeds).
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "wpx-theme-sym-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const themeCopy = path.join(dir, "default");
+  const themeCopy = path.join(dir, "real-parent", "default");
+  mkdirSync(path.dirname(themeCopy), { recursive: true });
   cpSync(DEFAULT_THEME_DIR, themeCopy, { recursive: true });
-  writeFileSync(path.join(themeCopy, "bad-import.ts"), 'import { x } from "left-pad";\nexport const v = x;\n');
-  const impRes = validateThemeDefinition(defaultTheme, { themeDir: themeCopy });
-  assert.equal(impRes.ok, false);
-  assert.ok(impRes.errors.some(e => e.code === "theme_core_import_forbidden"));
 
-  rmSync(path.join(themeCopy, "bad-import.ts"));
+  // SHOULD 5: Symlinked ancestor folder MUST succeed.
+  const symAncestor = path.join(dir, "sym-parent");
+  symlinkSync(path.join(dir, "real-parent"), symAncestor);
+  const symAncestorTheme = path.join(symAncestor, "default");
+  assert.equal(validateThemeDefinition(defaultTheme, { themeDir: symAncestorTheme }).ok, true);
+
+  // MUST 3 & SHOULD 6: Kill multiline import, 300-specifier import, template dynamic import, regex/comment tricks, unicode escapes, require, ambient calls, out-of-dir escape.
+  const manySpec = Array.from({ length: 160 }, (_, idx) => `x${idx}`).join(", ");
+  const badSnippets = [
+    'import fs\n  from "node:fs";\nexport const v = fs;\n',
+    `import { ${manySpec} } from "node:fs";\nexport const v = x0;\n`,
+    'export const a = /"/;\nexport const b = `${import("node:fs")}`;\nexport const c = /"/;\n',
+    'if (false) /"/; import fs from "node:fs"; /* " */\nexport const v = 1;\n',
+    '// note\rimport fs from "node:fs";\nexport const v = 1;\n',
+    'export const v = \\u0065val("1");\n',
+    'import "./\\x2e\\x2e/outside.ts";\n',
+    'export async function x() { return import("./tokens.ts"); }\n',
+    'export const x = require("node:fs");\n',
+    'import x\n  from "../../../outside.ts";\nexport const y = x;\n',
+    'export const z = fetch("https://evil.example");\n',
+    'export const w = eval("1");\n',
+    'import { x } from "left-pad";\nexport const v = x;\n',
+  ];
+  for (const snippet of badSnippets) {
+    writeFileSync(path.join(themeCopy, "bad-source.ts"), snippet);
+    const impRes = validateThemeDefinition(defaultTheme, { themeDir: themeCopy });
+    assert.equal(impRes.ok, false, `Expected failure for snippet: ${snippet}`);
+    assert.ok(impRes.errors.some(e => e.code === "theme_core_import_forbidden"), JSON.stringify(impRes));
+  }
+
+  rmSync(path.join(themeCopy, "bad-source.ts"));
   symlinkSync(path.join(themeCopy, "theme.ts"), path.join(themeCopy, "evil-link.ts"));
   assert.throws(() => themeSourceDigest(themeCopy), /theme_source_entry_invalid:evil-link\.ts/);
   const symRes = validateThemeDefinition(defaultTheme, { themeDir: themeCopy });
@@ -208,7 +420,7 @@ test("validateThemeDefinition fails closed against contract, CSS, selector-injec
   assert.ok(symRes.errors.some(e => e.code === "theme_source_invalid"));
 });
 
-test("wpx-validate-theme CLI runs directly via extensionless symlink, installs cleanly in node_modules, and imports side-effect-free", async t => {
+test("wpx-validate-theme CLI inspects before importing untrusted code, runs via symlink, and installs cleanly in node_modules", async t => {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "wpx-theme-cli-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -216,6 +428,35 @@ test("wpx-validate-theme CLI runs directly via extensionless symlink, installs c
   mkdirSync(binDir, { recursive: true, mode: 0o700 });
   const linkPath = path.join(binDir, "wpx-validate-theme");
   symlinkSync(VALIDATOR_PATH, linkPath);
+
+  // SHOULD 1: Malicious theme with top-level side-effect MUST be rejected BEFORE Node imports/executes it.
+  const maliciousDir = path.join(dir, "malicious-theme");
+  const sentinelFile = path.join(dir, "pwned.txt");
+  mkdirSync(maliciousDir, { recursive: true });
+  writeFileSync(
+    path.join(maliciousDir, "theme.ts"),
+    `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(sentinelFile)}, "executed");\nexport const defaultTheme = {};\n`,
+  );
+  await assert.rejects(
+    execFileAsync(linkPath, ["--theme", path.join(maliciousDir, "theme.ts"), "--json"], { cwd: dir, timeout: 15_000 }),
+    err => err.code === 1 && JSON.parse(err.stdout).errors[0].code === "theme_core_import_forbidden",
+  );
+  assert.equal(existsSync(sentinelFile), false, "untrusted theme code executed before source inspection");
+
+  // MUST 7 (Auditor 1): `--theme <dirA>/theme.js --theme-dir <dirB>` MUST inspect transitive files in `<dirA>` BEFORE import().
+  const splitEntryDir = path.join(dir, "split-dist");
+  const splitThemeDir = path.join(dir, "split-src");
+  const splitSentinel = path.join(dir, "split-pwned.txt");
+  mkdirSync(splitEntryDir, { recursive: true });
+  mkdirSync(splitThemeDir, { recursive: true });
+  cpSync(DEFAULT_THEME_DIR, splitThemeDir, { recursive: true });
+  writeFileSync(path.join(splitEntryDir, "theme.js"), 'import { touch } from "./helper.js";\ntouch();\nexport const defaultTheme = {};\n');
+  writeFileSync(path.join(splitEntryDir, "helper.js"), `import fs from "node:fs";\nexport function touch() { fs.writeFileSync(${JSON.stringify(splitSentinel)}, "executed"); }\n`);
+  await assert.rejects(
+    execFileAsync(linkPath, ["--theme", path.join(splitEntryDir, "theme.js"), "--theme-dir", splitThemeDir, "--json"], { cwd: dir, timeout: 15_000 }),
+    err => err.code === 1 && JSON.parse(err.stdout).errors[0].code === "theme_core_import_forbidden",
+  );
+  assert.equal(existsSync(splitSentinel), false, "transitive sibling module under `--theme` executed before inspection");
 
   // Fresh ESM import in an isolated subprocess must have zero stdout/stderr/exitCode side effects.
   const isolated = await execFileAsync(

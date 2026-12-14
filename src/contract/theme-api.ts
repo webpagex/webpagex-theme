@@ -36,7 +36,7 @@ export type ThemePresetCategory = (typeof THEME_PRESET_CATEGORIES)[number];
 
 export interface DigestRef {
   readonly profile: string;
-  readonly algorithm: "sha-256";
+  readonly algorithm: string;
   readonly digest: string;
 }
 

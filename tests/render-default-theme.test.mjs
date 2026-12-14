@@ -232,8 +232,9 @@ test("WCAG contrast requirements hold across Default Theme light/inverse surface
     }
   }
 
-  // `high-contrast` style variation text/surface pairs (note: brand #c83c05 on #000000 in
-  // upstream v3.1.0 measures 4.10:1 and is tracked separately for core v3.1.1 contrast alignment).
+  // `high-contrast` style variation text/surface pairs (note: primary button/selection renders
+  // `--color-text` #000000 on `--color-brand` #c83c05 = 4.10:1 in upstream core v3.1.0,
+  // tracked separately for core v3.1.1 contrast alignment).
   const hc = defaultStyleVariations.find(v => v.slug === "high-contrast");
   assert.ok(hc, "high-contrast variation present");
   const hcColors = Object.fromEntries(hc.settings.color.palette.map(p => [p.slug, p.color]));

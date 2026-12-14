@@ -21,20 +21,21 @@ import {
   THEME_RELEASE_DIGEST_PROFILE,
   THEME_STYLE_CSS_PROPERTIES,
 } from "../contract/constants.mjs";
+import { validateContentBlock } from "./content-block.mjs";
+import { analyzeModuleSource } from "./js-lexer.mjs";
 
 const REGISTERED_POST_TYPES_SET = new Set(REGISTERED_POST_TYPE_KEYS);
 const THEME_BLOCK_TYPES_SET = new Set(THEME_BLOCK_TYPES);
 const THEME_ELEMENT_NAMES_SET = new Set(THEME_ELEMENT_NAMES);
-const THEME_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const THEME_NAME_RE = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+const THEME_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const LOCALE_TAG_RE = /^(?:default|[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)$/;
-const SEMVER_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const DIGEST43_RE = /^[A-Za-z0-9_-]{43}$/;
 const PRESET_REFERENCE_RE = /^var:preset\|(color|gradient|font-family|font-size|spacing|shadow)\|([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const CORE_IMPORT_RE = new RegExp(`\\bapp${"s/"}(?:web${"pagex"}|control-${"plane"})\\/`);
-const FORBIDDEN_CJS_RE = new RegExp(
-  `\\bre${"quire"}\\s*(?:\\(|\\.)|\\bcreateRe${"quire"}\\b|\\bmod${"ule\\.exports"}\\b|\\bex${"ports"}\\.`,
-);
-const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const FORBIDDEN_ALL_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const FORBIDDEN_PROTO_ONLY = new Set(["__proto__"]);
 const TEMPLATE_PART_AREAS = new Set(["header", "footer", "sidebar", "uncategorized"]);
 const MAX_JSON_DEPTH = 16;
 
@@ -78,27 +79,88 @@ export function isCliEntrypoint(metaUrl, argv1 = process.argv[1]) {
   }
 }
 
-function isPlainRecord(value) {
+// ---------------------------------------------------------------------------
+// Strict object, descriptor & bounded-JSON parity (mirrors core contract-values.ts)
+// ---------------------------------------------------------------------------
+
+function isPlainRecord(value, { allowConstructorKey = false } = {}) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) return false;
-  for (const key of Object.keys(value)) {
-    if (FORBIDDEN_RECORD_KEYS.has(key)) return false;
+  const banned = allowConstructorKey ? FORBIDDEN_PROTO_ONLY : FORBIDDEN_ALL_KEYS;
+  const keys = Reflect.ownKeys(value);
+  const descs = Object.getOwnPropertyDescriptors(value);
+  for (const key of keys) {
+    if (typeof key !== "string" || banned.has(key)) return false;
+    const d = descs[key];
+    if (!d || !d.enumerable || !Object.hasOwn(d, "value")) return false;
   }
   return true;
 }
 
-function closedRecord(value, required, optional = []) {
-  if (!isPlainRecord(value)) return false;
+function isStrictArray(value) {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return false;
+  const keys = Reflect.ownKeys(value);
+  if (keys.length !== value.length + 1 || keys.some(k => typeof k !== "string")) return false;
+  const descs = Object.getOwnPropertyDescriptors(value);
+  for (let i = 0; i < value.length; i += 1) {
+    const d = descs[String(i)];
+    if (!d || !d.enumerable || !Object.hasOwn(d, "value")) return false;
+  }
+  return true;
+}
+
+function closedRecord(value, required, optional = [], opts = {}) {
+  if (!isPlainRecord(value, opts)) return false;
+  const presentKeys = Object.keys(value);
   const allowed = new Set([...required, ...optional]);
-  return (
-    Object.keys(value).every(k => allowed.has(k))
-    && required.every(k => Object.hasOwn(value, k))
-  );
+  return presentKeys.every(k => allowed.has(k)) && required.every(k => Object.hasOwn(value, k));
+}
+
+function boundedJsonObject(
+  value,
+  limits = { depth: 16, nodes: 8192, bytes: 262_144 },
+  { allowConstructorKey = false } = {},
+) {
+  if (!isPlainRecord(value, { allowConstructorKey })) return false;
+  let nodes = 0;
+  const active = new Set();
+  const banned = allowConstructorKey ? FORBIDDEN_PROTO_ONLY : FORBIDDEN_ALL_KEYS;
+  const visit = (entry, depth) => {
+    nodes += 1;
+    if (nodes > limits.nodes || depth > limits.depth) return false;
+    if (entry === null || typeof entry === "boolean") return true;
+    if (typeof entry === "number") return Number.isFinite(entry);
+    if (typeof entry === "string") return entry.length <= limits.bytes && entry.isWellFormed();
+    if (typeof entry !== "object" || active.has(entry)) return false;
+    if (Array.isArray(entry)) {
+      if (!isStrictArray(entry) || entry.length > limits.nodes) return false;
+      active.add(entry);
+      const valid = entry.every(child => visit(child, depth + 1));
+      active.delete(entry);
+      return valid;
+    }
+    if (!isPlainRecord(entry, { allowConstructorKey })) return false;
+    const keys = Reflect.ownKeys(entry);
+    if (keys.length > limits.nodes) return false;
+    for (const k of keys) {
+      if (typeof k !== "string" || banned.has(k) || k.length > 256) return false;
+    }
+    active.add(entry);
+    const valid = Object.entries(entry).every(([, child]) => visit(child, depth + 1));
+    active.delete(entry);
+    return valid;
+  };
+  if (!visit(value, 0)) return false;
+  try {
+    return Buffer.byteLength(JSON.stringify(value), "utf8") <= limits.bytes;
+  } catch {
+    return false;
+  }
 }
 
 function safeDefineProp(target, key, val) {
-  if (FORBIDDEN_RECORD_KEYS.has(key)) return;
+  if (key === "__proto__") return;
   Object.defineProperty(target, key, {
     value: val,
     enumerable: true,
@@ -113,10 +175,10 @@ function cleanClone(value, depth = 0, seen = new Set()) {
   if (seen.has(value)) throw new Error("theme_structure_cyclic");
   seen.add(value);
   try {
-    if (Array.isArray(value)) {
+    if (isStrictArray(value)) {
       return value.map(item => cleanClone(item, depth + 1, seen));
     }
-    if (!isPlainRecord(value)) {
+    if (!isPlainRecord(value, { allowConstructorKey: true })) {
       throw new Error("theme_structure_invalid");
     }
     const copy = {};
@@ -129,12 +191,56 @@ function cleanClone(value, depth = 0, seen = new Set()) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Text, Key, Template-Key, Asset Path & CSS Scalar predicates
+// ---------------------------------------------------------------------------
+
 function isSafeText(value, max = 512) {
   return typeof value === "string" && value.length <= max && value.isWellFormed();
 }
 
-function isNonEmptyKey(value, max = 160) {
-  return isSafeText(value, max) && THEME_NAME_RE.test(value);
+function isSlugKey(value, max = 160) {
+  return isSafeText(value, max) && value.length > 0 && THEME_SLUG_RE.test(value);
+}
+
+function isThemeNameKey(value, max = 96) {
+  return isSafeText(value, max) && value.length > 0 && THEME_NAME_RE.test(value);
+}
+
+function isTemplateSegment(value) {
+  return (
+    typeof value === "string"
+    && value.length > 0
+    && value.length <= 200
+    && !/[\s.%\\/\u0000-\u001f\u007f:?#<>"'`]/u.test(value)
+    && value !== "."
+    && value !== ".."
+  );
+}
+
+function isDeclaredTemplateKey(value) {
+  return (
+    typeof value === "string"
+    && value.length > 0
+    && value.length <= 240
+    && value.isWellFormed()
+    && value === value.normalize("NFC")
+    && value.split("/").every(isTemplateSegment)
+  );
+}
+
+function isLogicalTemplateKey(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 240 || value !== value.normalize("NFC")) {
+    return false;
+  }
+  try {
+    return value.split("/").every(segment => {
+      const decoded = decodeURIComponent(segment);
+      return isTemplateSegment(decoded) && decoded === decoded.normalize("NFC");
+    });
+  } catch {
+    return false;
+  }
 }
 
 function isSafeAssetPath(value) {
@@ -155,8 +261,10 @@ function isSafeCssScalar(value, max = 2048) {
     && !value.includes(";")
     && !value.includes("{")
     && !value.includes("}")
+    && !value.includes("\\")
     && !value.includes("\r")
     && !value.includes("\n")
+    && !value.includes("\f")
     && !/<\/style/i.test(value)
   );
 }
@@ -169,25 +277,32 @@ function canonicalJsonSimple(value) {
   return JSON.stringify(value);
 }
 
+// ---------------------------------------------------------------------------
+// Source Directory Provenance & Lexer-Backed Inspection (ancestor symlinks ok)
+// ---------------------------------------------------------------------------
+
 /**
  * Deterministic source directory digest matching core `product-theme-lock.mjs`:
  * canonical JSON over sorted `[relativePath, sha256Base64Url]` file entries.
- * Fails closed on symlinks, special files, malformed paths, or missing `theme.ts`.
+ * Refuses `directory` itself being a symlink or any symlink/special file inside
+ * `directory`, while permitting symlinked ancestor directories (e.g., `/tmp`).
  */
 export function themeSourceDigest(directory) {
-  const resolved = path.resolve(directory);
+  const unresolved = path.resolve(directory);
   let rootStat;
   try {
-    rootStat = lstatSync(resolved);
+    rootStat = lstatSync(unresolved);
   } catch {
     throw new Error("theme_source_directory_invalid");
   }
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || realpathSync(resolved) !== resolved) {
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
     throw new Error("theme_source_directory_invalid");
   }
+  const realDir = realpathSync(unresolved);
+
   let entryStat;
   try {
-    entryStat = lstatSync(path.join(resolved, "theme.ts"));
+    entryStat = lstatSync(path.join(realDir, "theme.ts"));
   } catch {
     throw new Error("theme_source_directory_invalid");
   }
@@ -197,13 +312,13 @@ export function themeSourceDigest(directory) {
 
   const files = [];
   const visit = relative => {
-    const dir = relative ? path.join(resolved, relative) : resolved;
+    const dir = relative ? path.join(realDir, relative) : realDir;
     for (const name of readdirSync(dir).sort()) {
       if (!name.isWellFormed()) {
         throw new Error("theme_source_entry_invalid:malformed_name");
       }
       const rel = relative ? `${relative}/${name}` : name;
-      const abs = path.join(resolved, rel);
+      const abs = path.join(realDir, rel);
       const st = lstatSync(abs);
       if (st.isSymbolicLink()) {
         throw new Error(`theme_source_entry_invalid:${rel}`);
@@ -220,6 +335,96 @@ export function themeSourceDigest(directory) {
   visit("");
   return sha256Base64Url(Buffer.from(canonicalJsonSimple(files), "utf8"));
 }
+
+function inspectSingleSourceFile(absFile, realThemeDir, displayRel, errors) {
+  const source = readFileSync(absFile, "utf8");
+  if (CORE_IMPORT_RE.test(source)) {
+    errors.push({ code: "theme_core_import_forbidden", message: `${displayRel} references core monorepo paths` });
+  }
+  const { statics, dynamics, forbiddenCalls } = analyzeModuleSource(source);
+  if (dynamics.length > 0) {
+    errors.push({ code: "theme_core_import_forbidden", message: `${displayRel} uses forbidden dynamic import()` });
+  }
+  for (const bad of forbiddenCalls) {
+    errors.push({ code: "theme_core_import_forbidden", message: `${displayRel} uses forbidden runtime API "${bad.name}"` });
+  }
+  for (const imp of statics) {
+    const spec = imp.specifier;
+    if (spec === "react") continue;
+    if (spec === "@webpagex/theme/contract" && imp.isTypeOnly) continue;
+    if (spec.includes("domain/theme/") || CORE_IMPORT_RE.test(spec)) {
+      errors.push({ code: "theme_core_import_forbidden", message: `${displayRel} imports forbidden core module "${spec}"` });
+      continue;
+    }
+    if (!spec.startsWith(".")) {
+      errors.push({ code: "theme_core_import_forbidden", message: `${displayRel} imports forbidden external package "${spec}"` });
+      continue;
+    }
+    const target = path.resolve(path.dirname(absFile), spec);
+    const relToTheme = path.relative(realThemeDir, target);
+    if (relToTheme.startsWith("..") || path.isAbsolute(relToTheme)) {
+      if (/contract\/theme-api(?:\.[cm]?ts|\.[cm]?js)$/.test(spec) && imp.isTypeOnly) {
+        continue;
+      }
+      errors.push({ code: "theme_core_import_forbidden", message: `${displayRel} escapes themeDir via "${spec}"` });
+    }
+  }
+}
+
+function walkAndInspectDir(realRootDir, errors) {
+  const inspectedAbs = new Set();
+  const visit = relative => {
+    const dir = relative ? path.join(realRootDir, relative) : realRootDir;
+    for (const name of readdirSync(dir).sort()) {
+      const rel = relative ? `${relative}/${name}` : name;
+      const abs = path.join(realRootDir, rel);
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) {
+        throw new Error(`theme_source_entry_invalid:${rel}`);
+      }
+      if (st.isDirectory()) {
+        visit(rel);
+        continue;
+      }
+      if (!st.isFile() || !/\.(?:[cm]?ts|[cm]?js)$/.test(name)) continue;
+      inspectedAbs.add(abs);
+      inspectSingleSourceFile(abs, realRootDir, rel, errors);
+    }
+  };
+  visit("");
+  return inspectedAbs;
+}
+
+function inspectThemeSourceFiles(themeDir, errors, { extraEntryFile } = {}) {
+  const unresolved = path.resolve(themeDir);
+  const rootStat = lstatSync(unresolved);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    throw new Error("theme_source_directory_invalid");
+  }
+  const realDir = realpathSync(unresolved);
+  const inspectedAbs = walkAndInspectDir(realDir, errors);
+
+  if (extraEntryFile !== undefined) {
+    const resolvedExtra = path.resolve(extraEntryFile);
+    const st = lstatSync(resolvedExtra);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error("theme_source_entry_invalid:entrypoint");
+    }
+    const realExtra = realpathSync(resolvedExtra);
+    if (!inspectedAbs.has(realExtra)) {
+      const extraBase = path.dirname(realExtra);
+      const extraStat = lstatSync(extraBase);
+      if (!extraStat.isDirectory() || extraStat.isSymbolicLink()) {
+        throw new Error("theme_source_directory_invalid");
+      }
+      walkAndInspectDir(realpathSync(extraBase), errors);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Preset & CSS rendering
+// ---------------------------------------------------------------------------
 
 function kebab(value) {
   return value
@@ -244,12 +449,12 @@ function themeStyleCssValue(value) {
 }
 
 function presetRows(settings) {
-  if (!isPlainRecord(settings)) return [];
+  if (!isPlainRecord(settings, { allowConstructorKey: true })) return [];
   const rows = [];
   const collect = (arr, category, keyName) => {
     if (!Array.isArray(arr)) return;
     for (const row of arr) {
-      if (isPlainRecord(row)) rows.push([category, row.slug, row[keyName]]);
+      if (isPlainRecord(row, { allowConstructorKey: true })) rows.push([category, row.slug, row[keyName]]);
     }
   };
   collect(settings.color?.palette, "color", "color");
@@ -262,18 +467,17 @@ function presetRows(settings) {
 }
 
 function customVariables(value, prefix, output, depth = 0, seen = new Set()) {
-  if (!isPlainRecord(value) || depth > MAX_JSON_DEPTH || seen.has(value)) return;
+  if (!isPlainRecord(value, { allowConstructorKey: true }) || depth > MAX_JSON_DEPTH || seen.has(value)) return;
   seen.add(value);
   try {
     for (const key of Object.keys(value)) {
-      if (FORBIDDEN_RECORD_KEYS.has(key)) continue;
+      if (key === "__proto__") continue;
       const entry = value[key];
       const name = `${prefix}--${kebab(key)}`;
-      if (isPlainRecord(entry)) {
+      if (isPlainRecord(entry, { allowConstructorKey: true })) {
         customVariables(entry, name, output, depth + 1, seen);
-      } else if (typeof entry === "string" && isSafeCssScalar(entry, 2048)) {
-        output.push(`${name}: ${entry};`);
-      } else if (typeof entry === "number" || typeof entry === "boolean") {
+      } else if (typeof entry === "string" || typeof entry === "number" || typeof entry === "boolean") {
+        // Emit all scalar custom values faithfully so rendered CSS checks see everything.
         output.push(`${name}: ${String(entry)};`);
       }
     }
@@ -340,7 +544,7 @@ function themeStyleRules(styles) {
       output += cssRule(`.wp-block-${blockType.replace(/^core\//, "")}`, groups);
       if (isPlainRecord(value.variations)) {
         for (const [name, variation] of Object.entries(value.variations)) {
-          if (!isNonEmptyKey(name) || !isPlainRecord(variation)) continue;
+          if (!isSlugKey(name) || !isPlainRecord(variation)) continue;
           output += cssRule(`.is-style-${name}`, variation);
         }
       }
@@ -351,7 +555,7 @@ function themeStyleRules(styles) {
 
 function renderVariables(settings, releaseId = "theme", sourceDigest = "local") {
   const output = presetRows(settings)
-    .filter(([, slug, val]) => isNonEmptyKey(slug) && isSafeCssScalar(val, 2048))
+    .filter(([, slug, val]) => isSlugKey(slug) && isSafeCssScalar(val, 2048))
     .map(([category, slug, val]) => `${themePresetVariable(category, slug)}: ${val};`);
   customVariables(settings?.custom, "--wpx--custom", output);
   if (isSafeCssScalar(settings?.layout?.contentSize, 128)) {
@@ -378,7 +582,7 @@ function renderVariables(settings, releaseId = "theme", sourceDigest = "local") 
       }
       const validPaths = face.src.filter(isSafeAssetPath);
       if (validPaths.length === 0) continue;
-      const safeRelease = isNonEmptyKey(releaseId) ? releaseId : "theme";
+      const safeRelease = isThemeNameKey(releaseId) ? releaseId : "theme";
       const sources = validPaths
         .map(p => `url("/_theme/${encodeURIComponent(safeRelease)}/${encodeURIComponent(sourceDigest)}/${p.split("/").map(encodeURIComponent).join("/")}")`)
         .join(", ");
@@ -392,7 +596,7 @@ function renderVariables(settings, releaseId = "theme", sourceDigest = "local") 
 }
 
 export function renderThemePresetCss(theme, { sourceDigest = "local" } = {}) {
-  const settings = isPlainRecord(theme?.settings) ? theme.settings : {};
+  const settings = isPlainRecord(theme?.settings, { allowConstructorKey: true }) ? theme.settings : {};
   const styles = isPlainRecord(theme?.styles) ? theme.styles : {};
   const { varsBlock, fontsBlock } = renderVariables(settings, theme?.themeId ?? "theme", sourceDigest);
   const generatedRules = themeStyleRules(styles);
@@ -402,6 +606,10 @@ export function renderThemePresetCss(theme, { sourceDigest = "local" } = {}) {
   const layerBlock = body.length > 0 ? `@layer wpx-theme {\n${body}\n}\n` : "";
   return [`${THEME_LAYER_ORDER}\n`, varsBlock, fontsBlock, layerBlock].filter(part => part.length > 0).join("\n");
 }
+
+// ---------------------------------------------------------------------------
+// Inheritance merge helpers
+// ---------------------------------------------------------------------------
 
 function mergeBySlug(parent, child) {
   const rows = new Map();
@@ -414,17 +622,17 @@ function mergeObjects(parent, child, depth = 0) {
   if (depth > MAX_JSON_DEPTH) throw new Error("theme_structure_too_deep");
   const output = cleanClone(parent);
   for (const key of Object.keys(child)) {
-    if (FORBIDDEN_RECORD_KEYS.has(key)) continue;
+    if (key === "__proto__") continue;
     const value = child[key];
     const prev = Object.hasOwn(output, key) ? output[key] : undefined;
     if (
       Array.isArray(value)
       && Array.isArray(prev)
-      && value.every(e => isPlainRecord(e) && typeof e.slug === "string")
-      && prev.every(e => isPlainRecord(e) && typeof e.slug === "string")
+      && value.every(e => isPlainRecord(e, { allowConstructorKey: true }) && typeof e.slug === "string")
+      && prev.every(e => isPlainRecord(e, { allowConstructorKey: true }) && typeof e.slug === "string")
     ) {
       safeDefineProp(output, key, mergeBySlug(prev, value));
-    } else if (isPlainRecord(value) && isPlainRecord(prev)) {
+    } else if (isPlainRecord(value, { allowConstructorKey: true }) && isPlainRecord(prev, { allowConstructorKey: true })) {
       safeDefineProp(output, key, mergeObjects(prev, value, depth + 1));
     } else {
       safeDefineProp(output, key, cleanClone(value));
@@ -434,8 +642,8 @@ function mergeObjects(parent, child, depth = 0) {
 }
 
 function mergeThemeSettings(parent, child) {
-  const left = isPlainRecord(parent) ? parent : {};
-  const right = isPlainRecord(child) ? child : {};
+  const left = isPlainRecord(parent, { allowConstructorKey: true }) ? parent : {};
+  const right = isPlainRecord(child, { allowConstructorKey: true }) ? child : {};
   return mergeObjects(left, right);
 }
 
@@ -444,7 +652,7 @@ function mergeBlockStyles(parent, child) {
   const childRows = isPlainRecord(child) ? child : {};
   const output = {};
   for (const blockType of new Set([...Object.keys(parentRows), ...Object.keys(childRows)])) {
-    if (FORBIDDEN_RECORD_KEYS.has(blockType)) continue;
+    if (FORBIDDEN_ALL_KEYS.has(blockType)) continue;
     const left = Object.hasOwn(parentRows, blockType) ? parentRows[blockType] : undefined;
     const right = Object.hasOwn(childRows, blockType) ? childRows[blockType] : undefined;
     if (!left) {
@@ -457,7 +665,7 @@ function mergeBlockStyles(parent, child) {
       const variations = isPlainRecord(leftVar) ? cleanClone(leftVar) : {};
       if (isPlainRecord(rightVar)) {
         for (const name of Object.keys(rightVar)) {
-          if (FORBIDDEN_RECORD_KEYS.has(name)) continue;
+          if (FORBIDDEN_ALL_KEYS.has(name)) continue;
           const groups = rightVar[name];
           const prevVar = Object.hasOwn(variations, name) ? variations[name] : undefined;
           safeDefineProp(
@@ -515,7 +723,7 @@ function collectStyleValues(value, output = [], depth = 0, seen = new Set()) {
 function presetsMap(settings) {
   const map = Object.fromEntries(THEME_PRESET_CATEGORIES.map(c => [c, []]));
   for (const [category, slug, val] of presetRows(settings)) {
-    if (isNonEmptyKey(slug) && typeof val === "string") {
+    if (isSlugKey(slug) && typeof val === "string") {
       map[category].push([slug, val]);
     }
   }
@@ -525,69 +733,96 @@ function presetsMap(settings) {
 function isLocalizedText(value) {
   if (!isPlainRecord(value) || !Object.hasOwn(value, "default")) return false;
   const entries = Object.entries(value);
-  return entries.length <= 64 && entries.every(([locale, text]) => LOCALE_TAG_RE.test(locale) && isSafeText(text, 512) && text.length > 0);
+  return entries.length <= 64 && entries.every(([locale, text]) => LOCALE_TAG_RE.test(locale) && isSafeText(text, 512));
 }
 
 // ---------------------------------------------------------------------------
-// Linear O(N) CSS & JS source scanners (no backtracking ReDoS regexes)
+// Linear O(N) CSS security & syntax scanners (comments, strings, escapes, urls, var)
 // ---------------------------------------------------------------------------
 
-function stripCssComments(css) {
-  let out = "";
+function isCssNewline(c) {
+  return c === "\n" || c === "\r" || c === "\f";
+}
+
+/**
+ * Strips CSS `/* ... *\/` comments while simultaneously detecting unterminated
+ * string newlines (raw `\n` / `\r` / `\f` inside `"..."` / `'...'`) and backslash escapes (`\`).
+ */
+function preprocessCss(css) {
+  let stripped = "";
+  let hasUnterminatedStringNewline = false;
+  let hasEscape = false;
   let i = 0;
   const n = css.length;
+
   while (i < n) {
     const ch = css[i];
     if (ch === "\"" || ch === "'") {
       const q = ch;
-      out += ch;
+      stripped += ch;
       i += 1;
       while (i < n) {
         const c = css[i];
-        out += c;
-        if (c === "\\" && i + 1 < n) {
-          out += css[i + 1];
-          i += 2;
+        if (c === "\\") {
+          hasEscape = true;
+          stripped += c;
+          if (i + 1 < n) {
+            stripped += css[i + 1];
+            i += 2;
+            continue;
+          }
+          i += 1;
           continue;
         }
+        if (isCssNewline(c)) {
+          hasUnterminatedStringNewline = true;
+          stripped += c;
+          i += 1;
+          break;
+        }
+        stripped += c;
         i += 1;
         if (c === q) break;
       }
       continue;
     }
     if (ch === "/" && css[i + 1] === "*") {
-      out += "  ";
+      stripped += "  ";
       i += 2;
       while (i < n && !(css[i] === "*" && css[i + 1] === "/")) {
-        out += css[i] === "\n" ? "\n" : " ";
+        stripped += css[i] === "\n" ? "\n" : " ";
         i += 1;
       }
       if (i + 1 < n) {
-        out += "  ";
+        stripped += "  ";
         i += 2;
       }
       continue;
     }
-    out += ch;
+    if (ch === "\\") {
+      hasEscape = true;
+    }
+    stripped += ch;
     i += 1;
   }
-  return out;
+
+  return { stripped, hasUnterminatedStringNewline, hasEscape };
 }
 
-function hasBalancedCssBraces(stylesheet) {
-  const clean = stripCssComments(stylesheet);
+function hasBalancedCssBraces(commentStripped) {
   let depth = 0;
-  for (let i = 0; i < clean.length; i += 1) {
-    const ch = clean[i];
+  for (let i = 0; i < commentStripped.length; i += 1) {
+    const ch = commentStripped[i];
     if (ch === "\"" || ch === "'") {
       const q = ch;
       i += 1;
-      while (i < clean.length) {
-        if (clean[i] === "\\" && i + 1 < clean.length) {
+      while (i < commentStripped.length) {
+        if (commentStripped[i] === "\\" && i + 1 < commentStripped.length) {
           i += 2;
           continue;
         }
-        if (clean[i] === q) break;
+        if (isCssNewline(commentStripped[i])) break;
+        if (commentStripped[i] === q) break;
         i += 1;
       }
       continue;
@@ -601,12 +836,7 @@ function hasBalancedCssBraces(stylesheet) {
   return depth === 0;
 }
 
-/**
- * Extracts CSS declarations (`prop`, `value`) from comment-stripped CSS in O(N)
- * by splitting statements on `{`, `}`, `;` outside string literals and parens.
- */
-function scanCssDeclarations(cssText) {
-  const clean = stripCssComments(cssText);
+function scanCssDeclarations(commentStripped) {
   const decls = [];
   const customVars = new Set();
   let start = 0;
@@ -614,7 +844,7 @@ function scanCssDeclarations(cssText) {
   let quote = null;
 
   const flush = end => {
-    const raw = clean.slice(start, end);
+    const raw = commentStripped.slice(start, end);
     const colon = raw.indexOf(":");
     if (colon !== -1) {
       const prop = raw.slice(0, colon).trim();
@@ -629,14 +859,14 @@ function scanCssDeclarations(cssText) {
     start = end + 1;
   };
 
-  for (let i = 0; i < clean.length; i += 1) {
-    const ch = clean[i];
+  for (let i = 0; i < commentStripped.length; i += 1) {
+    const ch = commentStripped[i];
     if (quote) {
-      if (ch === "\\" && i + 1 < clean.length) {
+      if (ch === "\\" && i + 1 < commentStripped.length) {
         i += 1;
         continue;
       }
-      if (ch === quote) quote = null;
+      if (ch === quote || isCssNewline(ch)) quote = null;
       continue;
     }
     if (ch === "\"" || ch === "'") {
@@ -649,43 +879,125 @@ function scanCssDeclarations(cssText) {
       flush(i);
     }
   }
-  flush(clean.length);
-  return { decls, customVars, commentStripped: clean };
+  flush(commentStripped.length);
+  return { decls, customVars };
 }
 
-function scanCssUrls(text) {
-  const clean = stripCssComments(text);
-  const urls = [];
-  const lower = clean.toLowerCase();
-  let idx = 0;
-  while (idx < lower.length) {
-    const pos = lower.indexOf("url(", idx);
-    if (pos === -1) break;
-    // Ensure `url(` isn't the suffix of another identifier like `my-url(`
-    if (pos > 0 && /[A-Za-z0-9_-]/.test(lower[pos - 1])) {
-      idx = pos + 4;
+function readBalancedParenArgs(text, openParenIdx) {
+  let depth = 1;
+  let p = openParenIdx + 1;
+  while (p < text.length && depth > 0) {
+    const ch = text[p];
+    if (ch === "\"" || ch === "'") {
+      p += 1;
+      while (p < text.length) {
+        if (text[p] === "\\" && p + 1 < text.length) {
+          p += 2;
+          continue;
+        }
+        if (text[p] === ch || isCssNewline(text[p])) break;
+        p += 1;
+      }
+      p += 1;
       continue;
     }
-    let j = pos + 4;
-    while (j < clean.length && /\s/.test(clean[j])) j += 1;
-    const q = clean[j];
-    if (q === "\"" || q === "'") {
-      j += 1;
-      const start = j;
-      while (j < clean.length && clean[j] !== q) {
-        if (clean[j] === "\\" && j + 1 < clean.length) j += 2;
-        else j += 1;
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth -= 1;
+    p += 1;
+  }
+  return { inside: text.slice(openParenIdx + 1, depth === 0 ? p - 1 : p), end: p };
+}
+
+function extractCssStringLiterals(str) {
+  const out = [];
+  for (let i = 0; i < str.length; i += 1) {
+    if (str[i] === "\"" || str[i] === "'") {
+      const q = str[i];
+      i += 1;
+      const start = i;
+      while (i < str.length && str[i] !== q && !isCssNewline(str[i])) {
+        if (str[i] === "\\" && i + 1 < str.length) i += 2;
+        else i += 1;
       }
-      urls.push(clean.slice(start, j).trim());
-      idx = j + 1;
-    } else {
-      const start = j;
-      while (j < clean.length && clean[j] !== ")" && clean[j] !== "\n") j += 1;
-      urls.push(clean.slice(start, j).trim());
-      idx = j + 1;
+      out.push(str.slice(start, i).trim());
     }
   }
-  return urls;
+  return out;
+}
+
+/**
+ * Quote-aware CSS function scanner: skips string literals cleanly so `"url("`
+ * inside a CSS `content` string never desyncs scanning, and extracts quoted or
+ * unquoted URLs from `url(...)` (even with trailing modifiers like `crossorigin()`),
+ * `image-set(...)`, `-webkit-image-set(...)`, plus fallback-less `var(--x)`.
+ */
+function scanCssFunctionCalls(commentStripped) {
+  const urls = [];
+  const requiredVars = [];
+  const lower = commentStripped.toLowerCase();
+  const n = lower.length;
+
+  let i = 0;
+  while (i < n) {
+    const ch = commentStripped[i];
+    if (ch === "\"" || ch === "'") {
+      const q = ch;
+      i += 1;
+      while (i < n) {
+        if (commentStripped[i] === "\\" && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (commentStripped[i] === q || isCssNewline(commentStripped[i])) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    const atIdentBoundary = i === 0 || !/[A-Za-z0-9_-]/.test(lower[i - 1]);
+    if (atIdentBoundary) {
+      let matchedFn = null;
+      if (lower.startsWith("url(", i)) matchedFn = "url(";
+      else if (lower.startsWith("image-set(", i)) matchedFn = "image-set(";
+      else if (lower.startsWith("-webkit-image-set(", i)) matchedFn = "-webkit-image-set(";
+      else if (lower.startsWith("var(", i)) matchedFn = "var(";
+
+      if (matchedFn) {
+        const openIdx = i + matchedFn.length - 1;
+        const { inside } = readBalancedParenArgs(commentStripped, openIdx);
+        if (matchedFn === "url(") {
+          const trimmed = inside.trim();
+          if (trimmed.startsWith("\"") || trimmed.startsWith("'")) {
+            for (const s of extractCssStringLiterals(trimmed)) urls.push(s);
+          } else {
+            urls.push(trimmed);
+          }
+        } else if (matchedFn === "image-set(" || matchedFn === "-webkit-image-set(") {
+          for (const s of extractCssStringLiterals(inside)) urls.push(s);
+        } else if (matchedFn === "var(") {
+          const trimmed = inside.trim();
+          const commaIdx = trimmed.indexOf(",");
+          const rawName = (commaIdx === -1 ? trimmed : trimmed.slice(0, commaIdx)).trim();
+          if (/^--[A-Za-z0-9_-]+$/.test(rawName) && commaIdx === -1) {
+            requiredVars.push(rawName);
+          }
+        }
+        // Advance past `matchedFn` so nested `url(...)`/`var(...)` inside args are also visited cleanly.
+        i += matchedFn.length;
+        continue;
+      }
+    }
+    i += 1;
+  }
+
+  return { urls, requiredVars };
+}
+
+function scanCssUrls(commentStripped) {
+  return scanCssFunctionCalls(commentStripped).urls;
 }
 
 function isDisallowedCssUrl(rawUrl) {
@@ -700,264 +1012,29 @@ function isDisallowedCssUrl(rawUrl) {
   );
 }
 
-function stripJsComments(source) {
-  let out = "";
-  let i = 0;
-  const n = source.length;
-  while (i < n) {
-    const ch = source[i];
-    if (ch === "\"" || ch === "'" || ch === "`") {
-      const q = ch;
-      out += ch;
-      i += 1;
-      while (i < n) {
-        const c = source[i];
-        out += c;
-        if (c === "\\" && i + 1 < n) {
-          out += source[i + 1];
-          i += 2;
-          continue;
-        }
-        i += 1;
-        if (c === q) break;
-      }
-      continue;
-    }
-    if (ch === "/" && source[i + 1] === "/") {
-      out += "  ";
-      i += 2;
-      while (i < n && source[i] !== "\n") {
-        out += " ";
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === "/" && source[i + 1] === "*") {
-      out += "  ";
-      i += 2;
-      while (i < n && !(source[i] === "*" && source[i + 1] === "/")) {
-        out += source[i] === "\n" ? "\n" : " ";
-        i += 1;
-      }
-      if (i + 1 < n) {
-        out += "  ";
-        i += 2;
-      }
-      continue;
-    }
-    out += ch;
-    i += 1;
-  }
-  return out;
+function scanRequiredCustomVarRefs(commentStripped) {
+  return scanCssFunctionCalls(commentStripped).requiredVars;
 }
 
-function isTypeOnlyImportClause(clause) {
-  if (/^type(?:\s+\{|\s+\*\s+as\b|\s+(?!as\b)[A-Za-z_$])/.test(clause)) {
-    return true;
-  }
-  const namedOnly = /^\{([\s\S]*)\}$/.exec(clause);
-  if (!namedOnly) return false;
-  const parts = namedOnly[1].split(",").map(p => p.trim()).filter(Boolean);
-  return parts.length > 0 && parts.every(p => /^type\s+(?!as\b)[A-Za-z_$]/.test(p));
+function hasCssInjectionInScalar(text, max = 2048) {
+  if (!isSafeCssScalar(text, max)) return true;
+  const prep = preprocessCss(text);
+  if (prep.hasEscape || prep.hasUnterminatedStringNewline) return true;
+  if (/@import\b/i.test(prep.stripped) || /@charset\b/i.test(prep.stripped) || /<\/style/i.test(text)) return true;
+  if (/!\s*important\b/i.test(prep.stripped)) return true;
+  return scanCssUrls(prep.stripped).some(isDisallowedCssUrl);
 }
 
-function scanJsImports(source) {
-  const clean = stripJsComments(source);
-  const statics = [];
-  const dynamics = [];
-  let i = 0;
-  const n = clean.length;
-  let atStart = true;
-
-  const isIdent = c => /[A-Za-z0-9_$]/.test(c);
-  const skipWs = pos => {
-    let p = pos;
-    while (p < n && /\s/.test(clean[p])) p += 1;
-    return p;
-  };
-  const readLit = pos => {
-    const q = clean[pos];
-    if (q !== "\"" && q !== "'") return null;
-    let p = pos + 1;
-    let val = "";
-    while (p < n) {
-      const c = clean[p];
-      if (c === "\\" && p + 1 < n) {
-        val += clean[p + 1];
-        p += 2;
-        continue;
-      }
-      if (c === q) return { value: val, end: p + 1 };
-      if (c === "\n") return null;
-      val += c;
-      p += 1;
-    }
-    return null;
-  };
-
-  while (i < n) {
-    const ch = clean[i];
-    if (ch === "\"" || ch === "'" || ch === "`") {
-      const q = ch;
-      i += 1;
-      while (i < n) {
-        if (clean[i] === "\\" && i + 1 < n) {
-          i += 2;
-          continue;
-        }
-        const c = clean[i];
-        i += 1;
-        if (c === q) break;
-      }
-      atStart = false;
-      continue;
-    }
-    if (ch === ";" || ch === "\n" || ch === "}") {
-      atStart = true;
-      i += 1;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      i += 1;
-      continue;
-    }
-
-    const prevBoundary = i === 0 || !isIdent(clean[i - 1]);
-    if (prevBoundary && clean.startsWith("import", i) && !isIdent(clean[i + 6] ?? "")) {
-      const afterKw = skipWs(i + 6);
-      if (clean[afterKw] === "(") {
-        const argStart = skipWs(afterKw + 1);
-        const lit = readLit(argStart);
-        dynamics.push(lit ? { computed: false, specifier: lit.value } : { computed: true, specifier: null });
-        i = afterKw + 1;
-        atStart = false;
-        continue;
-      }
-    }
-
-    if (atStart && (
-      (clean.startsWith("import", i) && /\s|["'{*]/.test(clean[i + 6] ?? ""))
-      || (clean.startsWith("export", i) && /\s|\{|\*/.test(clean[i + 6] ?? ""))
-    )) {
-      const kind = clean.slice(i, i + 6);
-      let j = skipWs(i + 6);
-      if (kind === "import" && (clean[j] === "\"" || clean[j] === "'")) {
-        const lit = readLit(j);
-        if (lit) {
-          statics.push({ kind, clause: "", specifier: lit.value, isTypeOnly: false });
-          i = lit.end;
-          atStart = false;
-          continue;
-        }
-      }
-      const clauseStart = j;
-      let braceDepth = 0;
-      let found = null;
-      while (j < n) {
-        const c = clean[j];
-        if (c === "\"" || c === "'") {
-          const lit = readLit(j);
-          if (!lit) break;
-          j = lit.end;
-          continue;
-        }
-        if (c === "{") braceDepth += 1;
-        else if (c === "}") {
-          if (braceDepth === 0) break;
-          braceDepth -= 1;
-        } else if ((c === ";" || c === "\n") && braceDepth === 0) {
-          break;
-        }
-        if (
-          braceDepth === 0
-          && clean.startsWith("from", j)
-          && (j === clauseStart || !isIdent(clean[j - 1]))
-          && /\s|["']/.test(clean[j + 4] ?? "")
-        ) {
-          const lit = readLit(skipWs(j + 4));
-          if (lit) {
-            const clause = clean.slice(clauseStart, j).trim();
-            found = { clause, specifier: lit.value, end: lit.end };
-            break;
-          }
-        }
-        j += 1;
-      }
-      if (found) {
-        statics.push({
-          kind,
-          clause: found.clause,
-          specifier: found.specifier,
-          isTypeOnly: kind === "import" && isTypeOnlyImportClause(found.clause),
-        });
-        i = found.end;
-        atStart = false;
-        continue;
-      }
-    }
-    atStart = false;
-    i += 1;
+function validateCustomCssLeaves(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return false;
+  if (value === null || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "string") return !hasCssInjectionInScalar(value);
+  if (Array.isArray(value)) return value.every(item => validateCustomCssLeaves(item, depth + 1));
+  if (isPlainRecord(value, { allowConstructorKey: true })) {
+    return Object.entries(value).every(([, v]) => validateCustomCssLeaves(v, depth + 1));
   }
-  return { statics, dynamics };
-}
-
-function inspectThemeSourceFiles(themeDir, errors) {
-  const resolved = path.resolve(themeDir);
-  const rootStat = lstatSync(resolved);
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || realpathSync(resolved) !== resolved) {
-    throw new Error("theme_source_directory_invalid");
-  }
-  const visit = relative => {
-    const dir = relative ? path.join(resolved, relative) : resolved;
-    for (const name of readdirSync(dir).sort()) {
-      const rel = relative ? `${relative}/${name}` : name;
-      const abs = path.join(resolved, rel);
-      const st = lstatSync(abs);
-      if (st.isSymbolicLink()) {
-        throw new Error(`theme_source_entry_invalid:${rel}`);
-      }
-      if (st.isDirectory()) {
-        visit(rel);
-        continue;
-      }
-      if (!st.isFile() || !/\.(?:[cm]?ts|[cm]?js)$/.test(name)) continue;
-      const source = readFileSync(abs, "utf8");
-      if (CORE_IMPORT_RE.test(source)) {
-        errors.push({ code: "theme_core_import_forbidden", message: `${rel} references core monorepo paths` });
-      }
-      if (FORBIDDEN_CJS_RE.test(stripJsComments(source))) {
-        errors.push({ code: "theme_core_import_forbidden", message: `${rel} uses forbidden CommonJS module loader` });
-      }
-      const { statics, dynamics } = scanJsImports(source);
-      if (dynamics.length > 0) {
-        errors.push({ code: "theme_core_import_forbidden", message: `${rel} uses forbidden dynamic import()` });
-      }
-      for (const imp of statics) {
-        const spec = imp.specifier;
-        if (spec === "react") continue;
-        if (spec.includes("domain/theme/") || CORE_IMPORT_RE.test(spec)) {
-          errors.push({ code: "theme_core_import_forbidden", message: `${rel} imports forbidden core module "${spec}"` });
-          continue;
-        }
-        if (!spec.startsWith(".")) {
-          errors.push({ code: "theme_core_import_forbidden", message: `${rel} imports forbidden external package "${spec}"` });
-          continue;
-        }
-        const target = path.resolve(path.dirname(abs), spec);
-        const relToTheme = path.relative(resolved, target);
-        if (relToTheme.startsWith("..") || path.isAbsolute(relToTheme)) {
-          if (spec.endsWith("/contract/theme-api.ts") || spec.endsWith("contract/theme-api.ts")) {
-            if (!imp.isTypeOnly) {
-              errors.push({ code: "theme_core_import_forbidden", message: `${rel} must import contract/theme-api.ts as types only` });
-            }
-          } else {
-            errors.push({ code: "theme_core_import_forbidden", message: `${rel} escapes themeDir via "${spec}"` });
-          }
-        }
-      }
-    }
-  };
-  visit("");
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -965,13 +1042,13 @@ function inspectThemeSourceFiles(themeDir, errors) {
 // ---------------------------------------------------------------------------
 
 function validatePresetArray(arr, requiredKeys, optionalKeys, rowCheck) {
-  if (!Array.isArray(arr) || arr.length > 128) return false;
+  if (!isStrictArray(arr) || arr.length > 128) return false;
   const seenSlugs = new Set();
   for (const row of arr) {
     if (!isPlainRecord(row)) return false;
     const presentOpt = optionalKeys.filter(k => Object.hasOwn(row, k));
     if (!closedRecord(row, requiredKeys, presentOpt)) return false;
-    if (!isNonEmptyKey(row.slug) || seenSlugs.has(row.slug) || !isLocalizedText(row.name)) return false;
+    if (!isSlugKey(row.slug) || seenSlugs.has(row.slug) || !isLocalizedText(row.name)) return false;
     if (!rowCheck(row)) return false;
     seenSlugs.add(row.slug);
   }
@@ -979,14 +1056,14 @@ function validatePresetArray(arr, requiredKeys, optionalKeys, rowCheck) {
 }
 
 function validateFontFaces(value) {
-  if (!Array.isArray(value) || value.length > 32) return false;
+  if (!isStrictArray(value) || value.length > 32) return false;
   for (const face of value) {
     if (!closedRecord(face, ["fontFamily", "fontWeight", "fontStyle", "src"])) return false;
     if (
-      !isSafeCssScalar(face.fontFamily, 512)
-      || !isSafeCssScalar(face.fontWeight, 64)
-      || !isSafeCssScalar(face.fontStyle, 64)
-      || !Array.isArray(face.src)
+      hasCssInjectionInScalar(face.fontFamily, 512)
+      || hasCssInjectionInScalar(face.fontWeight, 64)
+      || hasCssInjectionInScalar(face.fontStyle, 64)
+      || !isStrictArray(face.src)
       || face.src.length === 0
       || face.src.length > 16
     ) {
@@ -1014,8 +1091,8 @@ function validateDesignSettings(value, depth = 0) {
     const c = value.color;
     const bools = ["custom", "customGradient", "background", "text", "link", "heading", "button"];
     if (!closedRecord(c, [], ["palette", "gradients", ...bools])) return false;
-    if (Object.hasOwn(c, "palette") && !validatePresetArray(c.palette, ["slug", "name", "color"], [], r => isSafeCssScalar(r.color, 512))) return false;
-    if (Object.hasOwn(c, "gradients") && !validatePresetArray(c.gradients, ["slug", "name", "gradient"], [], r => isSafeCssScalar(r.gradient, 2048))) return false;
+    if (Object.hasOwn(c, "palette") && !validatePresetArray(c.palette, ["slug", "name", "color"], [], r => !hasCssInjectionInScalar(r.color, 512))) return false;
+    if (Object.hasOwn(c, "gradients") && !validatePresetArray(c.gradients, ["slug", "name", "gradient"], [], r => !hasCssInjectionInScalar(r.gradient, 2048))) return false;
     if (!bools.every(k => optionalBool(c, k))) return false;
   }
 
@@ -1027,7 +1104,7 @@ function validateDesignSettings(value, depth = 0) {
       t.fontFamilies,
       ["slug", "name", "fontFamily"],
       ["fontFace"],
-      r => isSafeCssScalar(r.fontFamily, 512) && (!Object.hasOwn(r, "fontFace") || validateFontFaces(r.fontFace)),
+      r => !hasCssInjectionInScalar(r.fontFamily, 512) && (!Object.hasOwn(r, "fontFace") || validateFontFaces(r.fontFace)),
     )) {
       return false;
     }
@@ -1036,9 +1113,9 @@ function validateDesignSettings(value, depth = 0) {
       ["slug", "name", "size"],
       ["fluid"],
       r => {
-        if (!isSafeCssScalar(r.size, 128)) return false;
+        if (hasCssInjectionInScalar(r.size, 128)) return false;
         if (!Object.hasOwn(r, "fluid") || r.fluid === false) return true;
-        return closedRecord(r.fluid, ["min", "max"]) && isSafeCssScalar(r.fluid.min, 128) && isSafeCssScalar(r.fluid.max, 128);
+        return closedRecord(r.fluid, ["min", "max"]) && !hasCssInjectionInScalar(r.fluid.min, 128) && !hasCssInjectionInScalar(r.fluid.max, 128);
       },
     )) {
       return false;
@@ -1050,9 +1127,9 @@ function validateDesignSettings(value, depth = 0) {
     const s = value.spacing;
     const bools = ["padding", "margin", "blockGap"];
     if (!closedRecord(s, [], ["spacingSizes", "units", ...bools])) return false;
-    if (Object.hasOwn(s, "spacingSizes") && !validatePresetArray(s.spacingSizes, ["slug", "name", "size"], [], r => isSafeCssScalar(r.size, 128))) return false;
+    if (Object.hasOwn(s, "spacingSizes") && !validatePresetArray(s.spacingSizes, ["slug", "name", "size"], [], r => !hasCssInjectionInScalar(r.size, 128))) return false;
     if (Object.hasOwn(s, "units")) {
-      if (!Array.isArray(s.units) || s.units.length > 32 || !s.units.every(u => isSafeText(u, 32)) || new Set(s.units).size !== s.units.length) {
+      if (!isStrictArray(s.units) || s.units.length > 32 || !s.units.every(u => isSafeText(u, 32)) || new Set(s.units).size !== s.units.length) {
         return false;
       }
     }
@@ -1062,8 +1139,8 @@ function validateDesignSettings(value, depth = 0) {
   if (Object.hasOwn(value, "layout")) {
     const l = value.layout;
     if (!closedRecord(l, [], ["contentSize", "wideSize"])) return false;
-    if (Object.hasOwn(l, "contentSize") && !isSafeCssScalar(l.contentSize, 128)) return false;
-    if (Object.hasOwn(l, "wideSize") && !isSafeCssScalar(l.wideSize, 128)) return false;
+    if (Object.hasOwn(l, "contentSize") && hasCssInjectionInScalar(l.contentSize, 128)) return false;
+    if (Object.hasOwn(l, "wideSize") && hasCssInjectionInScalar(l.wideSize, 128)) return false;
   }
 
   if (Object.hasOwn(value, "border")) {
@@ -1075,11 +1152,16 @@ function validateDesignSettings(value, depth = 0) {
   if (Object.hasOwn(value, "shadow")) {
     const sh = value.shadow;
     if (!closedRecord(sh, [], ["presets"])) return false;
-    if (Object.hasOwn(sh, "presets") && !validatePresetArray(sh.presets, ["slug", "name", "shadow"], [], r => isSafeCssScalar(r.shadow, 2048))) return false;
+    if (Object.hasOwn(sh, "presets") && !validatePresetArray(sh.presets, ["slug", "name", "shadow"], [], r => !hasCssInjectionInScalar(r.shadow, 2048))) return false;
   }
 
-  if (Object.hasOwn(value, "custom") && !isPlainRecord(value.custom)) {
-    return false;
+  if (Object.hasOwn(value, "custom")) {
+    if (
+      !boundedJsonObject(value.custom, { depth: 16, nodes: 8192, bytes: 262_144 }, { allowConstructorKey: true })
+      || !validateCustomCssLeaves(value.custom)
+    ) {
+      return false;
+    }
   }
 
   return true;
@@ -1087,6 +1169,7 @@ function validateDesignSettings(value, depth = 0) {
 
 function validateThemeSettings(value) {
   if (!isPlainRecord(value)) return false;
+  if (!boundedJsonObject(value, { depth: 18, nodes: 16384, bytes: 524_288 }, { allowConstructorKey: true })) return false;
   const designPart = {};
   for (const key of Object.keys(value)) {
     if (key !== "blocks") safeDefineProp(designPart, key, value[key]);
@@ -1111,7 +1194,7 @@ function validateStyleGroups(value, allowElementStates = false) {
     if (!isPlainRecord(group)) return false;
     const validProps = STYLE_PROPS_BY_GROUP[groupName];
     for (const [propName, propVal] of Object.entries(group)) {
-      if (!validProps.has(propName) || !isSafeCssScalar(propVal, 2048)) return false;
+      if (!validProps.has(propName) || hasCssInjectionInScalar(propVal)) return false;
     }
   }
   if (allowElementStates) {
@@ -1123,6 +1206,7 @@ function validateStyleGroups(value, allowElementStates = false) {
 }
 
 function validateThemeStyles(value) {
+  if (!boundedJsonObject(value, { depth: 14, nodes: 8192, bytes: 262_144 })) return false;
   if (!closedRecord(value, [], ["root", "elements", "blocks"])) return false;
   if (Object.hasOwn(value, "root") && !validateStyleGroups(value.root, false)) return false;
   if (Object.hasOwn(value, "elements")) {
@@ -1145,7 +1229,7 @@ function validateThemeStyles(value) {
       if (Object.hasOwn(entry, "variations")) {
         if (!isPlainRecord(entry.variations)) return false;
         for (const [varName, groups] of Object.entries(entry.variations)) {
-          if (!isNonEmptyKey(varName) || !validateStyleGroups(groups, false)) return false;
+          if (!isSlugKey(varName) || !validateStyleGroups(groups, false)) return false;
         }
       }
     }
@@ -1181,28 +1265,37 @@ function collectAssetRefs(settings, metadata) {
  * Validates a Theme API v2 `ThemeDefinition` (and optional source directory)
  * against all ADR-0047 & ADR-0059 D1 public contract obligations.
  */
-export function validateThemeDefinition(theme, { themeDir } = {}) {
+export function validateThemeDefinition(theme, { themeDir, _precheckedDigest } = {}) {
   const errors = [];
   const addError = (code, message) => {
     errors.push({ code, message });
   };
 
-  if (!isPlainRecord(theme)) {
-    return { ok: false, errors: [{ code: "theme_definition_invalid", message: "Theme definition must be a plain object" }] };
+  if (
+    !closedRecord(theme, [
+      "themeId", "version", "themeApiVersion", "compatibility", "parent",
+      "profiles", "metadata", "settings", "styles", "styleVariations", "declaredTemplates",
+      "templateParts", "menuLocations", "patterns", "patternCategories", "blockStyles", "assets",
+      "templates", "components", "stylesheet",
+    ])
+  ) {
+    return { ok: false, errors: [{ code: "theme_definition_invalid", message: "Theme definition must be a closed plain object with exact Theme API v2 keys" }] };
   }
 
+  const isRootTheme = theme.parent === null;
+
   // 1. Identity, compatibility & closed top-level metadata
-  if (!isNonEmptyKey(theme.themeId, 96)) {
-    addError("theme_id_invalid", "themeId must be a non-empty kebab-case identifier");
+  if (!isThemeNameKey(theme.themeId, 96)) {
+    addError("theme_id_invalid", "themeId must be a non-empty identifier (lowercase alphanumeric, dots, hyphens)");
   }
   if (typeof theme.version !== "string" || theme.version.length > 64 || !SEMVER_RE.test(theme.version)) {
-    addError("theme_version_invalid", "version must be canonical SemVer M.m.p");
+    addError("theme_version_invalid", "version must match M.m.p");
   }
   if (theme.themeApiVersion !== THEME_API_VERSION) {
     addError("theme_api_version_invalid", `themeApiVersion must equal "${THEME_API_VERSION}"`);
   }
   if (
-    !Array.isArray(theme.profiles)
+    !isStrictArray(theme.profiles)
     || theme.profiles.length !== 1
     || theme.profiles[0] !== STATIC_DOCUMENT_PROFILE
   ) {
@@ -1226,7 +1319,7 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
     const p = theme.parent;
     const validParent =
       closedRecord(p, ["themeId", "version", "releaseDigest"])
-      && isNonEmptyKey(p.themeId, 96)
+      && isThemeNameKey(p.themeId, 96)
       && p.themeId !== theme.themeId
       && typeof p.version === "string"
       && p.version.length <= 64
@@ -1243,46 +1336,44 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
 
   // Metadata
   if (
-    !closedRecord(theme.metadata, ["name", "description", "author", "tags"], ["authorUri", "screenshot"])
+    !boundedJsonObject(theme.metadata, { depth: 8, nodes: 1024, bytes: 65_536 })
+    || !closedRecord(theme.metadata, ["name", "description", "author", "tags"], ["authorUri", "screenshot"])
     || !isLocalizedText(theme.metadata.name)
     || !isLocalizedText(theme.metadata.description)
     || !isSafeText(theme.metadata.author, 200)
-    || theme.metadata.author.length === 0
     || (Object.hasOwn(theme.metadata, "authorUri") && !isSafeText(theme.metadata.authorUri, 2048))
-    || !Array.isArray(theme.metadata.tags)
+    || !isStrictArray(theme.metadata.tags)
     || theme.metadata.tags.length > 64
-    || !theme.metadata.tags.every(tag => isNonEmptyKey(tag))
+    || !theme.metadata.tags.every(tag => isSlugKey(tag))
     || new Set(theme.metadata.tags).size !== theme.metadata.tags.length
     || (Object.hasOwn(theme.metadata, "screenshot") && !isSafeAssetPath(theme.metadata.screenshot))
   ) {
     addError("theme_metadata_invalid", "metadata must satisfy closed LocalizedText/author/tags contract");
   }
 
-  // 2. Templates & components
+  // 2. Templates & components (strict own descriptors, disallow getters/Symbols; root requires `index`)
   const templatesValid = isPlainRecord(theme.templates);
   const componentsValid = isPlainRecord(theme.components);
   const templates = templatesValid ? theme.templates : {};
   const components = componentsValid ? theme.components : {};
   if (!templatesValid || !componentsValid) {
-    addError("theme_definition_invalid", "templates and components must be plain objects");
+    addError("theme_definition_invalid", "templates and components must be plain enumerable data objects");
   }
   const templateKeys = Object.keys(templates);
   if (templateKeys.length === 0 || templateKeys.length > 512) {
     addError("theme_required_template_missing", "templates must contain between 1 and 512 entries");
   }
-  for (const requiredKey of ["front-page", "index", "single", "page"]) {
-    if (!Object.hasOwn(templates, requiredKey)) {
-      addError("theme_required_template_missing", `templates.${requiredKey} is required`);
-    }
+  if (isRootTheme && !Object.hasOwn(templates, "index")) {
+    addError("theme_required_template_missing", "templates.index is required for non-child themes");
   }
   const referencedComponents = new Set();
   for (const [templateKey, componentId] of Object.entries(templates)) {
-    if (!isNonEmptyKey(templateKey)) {
-      addError("theme_template_key_invalid", `template key "${templateKey}" must be non-empty kebab-case`);
+    if (!isLogicalTemplateKey(templateKey)) {
+      addError("theme_template_key_invalid", `template key "${templateKey}" is not a valid logical template key`);
     }
     if (
       typeof componentId !== "string"
-      || !isNonEmptyKey(componentId)
+      || !isThemeNameKey(componentId)
       || !Object.hasOwn(components, componentId)
       || typeof components[componentId] !== "function"
     ) {
@@ -1295,23 +1386,23 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
     addError("theme_definition_invalid", "components exceeds limit of 512");
   }
   for (const [compId, fn] of Object.entries(components)) {
-    if (!isNonEmptyKey(compId) || typeof fn !== "function" || !referencedComponents.has(compId)) {
+    if (!isThemeNameKey(compId) || typeof fn !== "function" || !referencedComponents.has(compId)) {
       addError("theme_component_unused", `component "${compId}" must be a referenced function`);
     }
   }
 
-  if (!Array.isArray(theme.declaredTemplates) || theme.declaredTemplates.length > 128) {
+  if (!isStrictArray(theme.declaredTemplates) || theme.declaredTemplates.length > 128) {
     addError("theme_declared_template_invalid", "declaredTemplates must be an array of at most 128 items");
   } else {
     const seenKeys = new Set();
     for (const entry of theme.declaredTemplates) {
       if (
         !closedRecord(entry, ["key", "title", "postTypes"], ["description"])
-        || !isNonEmptyKey(entry.key)
+        || !isDeclaredTemplateKey(entry.key)
         || seenKeys.has(entry.key)
         || !isLocalizedText(entry.title)
         || (Object.hasOwn(entry, "description") && !isLocalizedText(entry.description))
-        || !Array.isArray(entry.postTypes)
+        || !isStrictArray(entry.postTypes)
         || entry.postTypes.length === 0
         || entry.postTypes.length > 32
         || new Set(entry.postTypes).size !== entry.postTypes.length
@@ -1321,7 +1412,7 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
       }
       seenKeys.add(entry.key);
       for (const pt of entry.postTypes) {
-        if (typeof pt !== "string" || !REGISTERED_POST_TYPES_SET.has(pt)) {
+        if (!isThemeNameKey(pt) || !REGISTERED_POST_TYPES_SET.has(pt)) {
           addError("theme_post_type_unregistered", `declared template "${entry.key}" names unregistered PostType "${String(pt)}"`);
         }
       }
@@ -1332,14 +1423,14 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
   }
 
   // Template parts, menu locations, patterns, pattern categories, assets
-  if (!Array.isArray(theme.templateParts) || theme.templateParts.length > 256) {
+  if (!isStrictArray(theme.templateParts) || theme.templateParts.length > 256) {
     addError("theme_template_part_invalid", "templateParts must be an array");
   } else {
     const seenParts = new Set();
     for (const part of theme.templateParts) {
       if (
         !closedRecord(part, ["key", "title", "area"])
-        || !isNonEmptyKey(part.key)
+        || !isSlugKey(part.key)
         || seenParts.has(part.key)
         || !isLocalizedText(part.title)
         || !TEMPLATE_PART_AREAS.has(part.area)
@@ -1348,19 +1439,21 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
         continue;
       }
       seenParts.add(part.key);
-      const expectedKey = part.area === "uncategorized" ? `part-${part.key}` : part.key;
-      if (!Object.hasOwn(templates, expectedKey)) {
-        addError("theme_template_part_unmapped", `templatePart "${part.key}" expects template key "${expectedKey}"`);
+      if (isRootTheme) {
+        const expectedKey = part.area === "uncategorized" ? `part-${part.key}` : part.key;
+        if (!Object.hasOwn(templates, expectedKey)) {
+          addError("theme_template_part_unmapped", `templatePart "${part.key}" expects template key "${expectedKey}"`);
+        }
       }
     }
   }
 
-  if (!Array.isArray(theme.menuLocations) || theme.menuLocations.length > 64) {
+  if (!isStrictArray(theme.menuLocations) || theme.menuLocations.length > 64) {
     addError("theme_menu_location_invalid", "menuLocations must be an array");
   } else {
     const seenLocs = new Set();
     for (const loc of theme.menuLocations) {
-      if (!closedRecord(loc, ["key", "title"]) || !isNonEmptyKey(loc.key) || seenLocs.has(loc.key) || !isLocalizedText(loc.title)) {
+      if (!closedRecord(loc, ["key", "title"]) || !isSlugKey(loc.key) || seenLocs.has(loc.key) || !isLocalizedText(loc.title)) {
         addError("theme_menu_location_invalid", `invalid menuLocation entry: ${String(loc?.key)}`);
         continue;
       }
@@ -1369,11 +1462,11 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
   }
 
   const declaredCategories = new Set();
-  if (!Array.isArray(theme.patternCategories) || theme.patternCategories.length > 64) {
+  if (!isStrictArray(theme.patternCategories) || theme.patternCategories.length > 64) {
     addError("theme_pattern_category_invalid", "patternCategories must be an array");
   } else {
     for (const cat of theme.patternCategories) {
-      if (!closedRecord(cat, ["slug", "title"]) || !isNonEmptyKey(cat.slug) || declaredCategories.has(cat.slug) || !isLocalizedText(cat.title)) {
+      if (!closedRecord(cat, ["slug", "title"]) || !isSlugKey(cat.slug) || declaredCategories.has(cat.slug) || !isLocalizedText(cat.title)) {
         addError("theme_pattern_category_invalid", `invalid patternCategory: ${String(cat?.slug)}`);
         continue;
       }
@@ -1381,36 +1474,35 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
     }
   }
 
-  if (!Array.isArray(theme.patterns) || theme.patterns.length > 256) {
+  if (!isStrictArray(theme.patterns) || theme.patterns.length > 256) {
     addError("theme_pattern_invalid", "patterns must be an array");
   } else {
     const seenPatterns = new Set();
     for (const pat of theme.patterns) {
       if (
         !closedRecord(pat, ["key", "title", "categories", "inserter", "content"], ["description", "postTypes", "blockTypes"])
-        || !isNonEmptyKey(pat.key)
+        || !isSlugKey(pat.key)
         || seenPatterns.has(pat.key)
         || !isLocalizedText(pat.title)
         || (Object.hasOwn(pat, "description") && !isLocalizedText(pat.description))
         || typeof pat.inserter !== "boolean"
-        || !Array.isArray(pat.categories)
-        || pat.categories.length === 0
+        || !isStrictArray(pat.categories)
         || pat.categories.length > 64
         || new Set(pat.categories).size !== pat.categories.length
-        || !pat.categories.every(c => isNonEmptyKey(c) && declaredCategories.has(c))
+        || !pat.categories.every(c => isSlugKey(c) && (!isRootTheme || declaredCategories.has(c)))
         || (Object.hasOwn(pat, "postTypes") && (
-          !Array.isArray(pat.postTypes) || pat.postTypes.length > 32
+          !isStrictArray(pat.postTypes) || pat.postTypes.length > 32
           || new Set(pat.postTypes).size !== pat.postTypes.length
           || !pat.postTypes.every(pt => typeof pt === "string" && REGISTERED_POST_TYPES_SET.has(pt))
         ))
         || (Object.hasOwn(pat, "blockTypes") && (
-          !Array.isArray(pat.blockTypes) || pat.blockTypes.length > THEME_BLOCK_TYPES.length
+          !isStrictArray(pat.blockTypes) || pat.blockTypes.length > THEME_BLOCK_TYPES.length
           || new Set(pat.blockTypes).size !== pat.blockTypes.length
           || !pat.blockTypes.every(bt => typeof bt === "string" && THEME_BLOCK_TYPES_SET.has(bt))
         ))
-        || !Array.isArray(pat.content)
+        || !isStrictArray(pat.content)
         || pat.content.length > 256
-        || !pat.content.every(b => isPlainRecord(b) && THEME_BLOCK_TYPES_SET.has(b.type) && b.version === 1)
+        || !pat.content.every(b => validateContentBlock(b).ok)
       ) {
         addError("theme_pattern_invalid", `invalid pattern entry: ${String(pat?.key)}`);
         continue;
@@ -1427,14 +1519,14 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
     addError("theme_styles_invalid", "styles must satisfy closed ThemeStyles schema");
   }
 
-  if (!Array.isArray(theme.styleVariations) || theme.styleVariations.length > 64) {
+  if (!isStrictArray(theme.styleVariations) || theme.styleVariations.length > 64) {
     addError("theme_style_variation_invalid", "styleVariations must be an array");
   } else {
     const seenSlugs = new Set();
     for (const variation of theme.styleVariations) {
       if (
         !closedRecord(variation, ["slug", "title"], ["settings", "styles"])
-        || !isNonEmptyKey(variation.slug)
+        || !isSlugKey(variation.slug)
         || seenSlugs.has(variation.slug)
         || !isLocalizedText(variation.title)
         || (Object.hasOwn(variation, "settings") && !validateThemeSettings(variation.settings))
@@ -1462,7 +1554,7 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
     }
     if (!assetsValid || totalBytes > 16_777_216) {
       addError("theme_assets_invalid", "assets exceed limits or contain invalid paths/bytes");
-    } else {
+    } else if (isRootTheme) {
       const refs = new Set(collectAssetRefs(theme.settings, theme.metadata));
       if (Array.isArray(theme.styleVariations)) {
         for (const v of theme.styleVariations) {
@@ -1483,23 +1575,22 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
     addError("theme_stylesheet_invalid", "stylesheet must be a well-formed UTF-8 string <= 1 MiB");
   }
 
-  // Render CSS & enforce preset, cascade & CSP checks
+  // Render CSS & enforce preset, cascade & CSP checks across BOTH stylesheet & full rendered CSS
   const stylesheet = typeof theme.stylesheet === "string" ? theme.stylesheet : "";
-  if (stylesheet.length > 0 && !hasBalancedCssBraces(stylesheet)) {
-    addError("theme_css_unbalanced_braces", "stylesheet contains unbalanced { or } braces that could escape @layer wpx-theme");
-  }
-
   const baseDeclared = presetsMap(theme.settings);
   const css = renderThemePresetCss(theme);
-  for (const category of ["color", "font-family", "font-size", "spacing"]) {
-    for (const [slug] of baseDeclared[category]) {
-      if (!css.includes(`var(--wpx--preset--${category}--${slug})`)) {
-        addError("theme_preset_unused", `${category} preset "${slug}" is declared in settings but never referenced in CSS`);
+
+  if (isRootTheme) {
+    for (const category of ["color", "font-family", "font-size", "spacing"]) {
+      for (const [slug] of baseDeclared[category]) {
+        if (!css.includes(`var(--wpx--preset--${category}--${slug})`)) {
+          addError("theme_preset_unused", `${category} preset "${slug}" is declared in settings but never referenced in CSS`);
+        }
       }
     }
   }
 
-  const checkPresetReferences = (settings, styles, scope) => {
+  const checkPresetReferences = (settings, styles, scope, allowUndeclaredParent) => {
     const declared = presetsMap(settings);
     for (const val of collectStyleValues(styles)) {
       if (!val.startsWith("var:preset|")) continue;
@@ -1508,22 +1599,23 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
         addError("theme_preset_reference_malformed", `${scope}: malformed preset reference "${val}"`);
         continue;
       }
-      if (!declared[ref.category].some(([slug]) => slug === ref.slug)) {
+      if (!allowUndeclaredParent && !declared[ref.category].some(([slug]) => slug === ref.slug)) {
         addError("theme_preset_reference_undeclared", `${scope}: preset reference "${val}" is not declared`);
       }
     }
   };
-  checkPresetReferences(theme.settings, theme.styles, "base");
+  checkPresetReferences(theme.settings, theme.styles, "base", !isRootTheme);
   if (Array.isArray(theme.styleVariations)) {
     for (const variation of theme.styleVariations) {
-      if (!isPlainRecord(variation) || !isNonEmptyKey(variation.slug)) continue;
-      if (Object.hasOwn(variation, "settings") && !isPlainRecord(variation.settings)) continue;
+      if (!isPlainRecord(variation) || !isSlugKey(variation.slug)) continue;
+      if (Object.hasOwn(variation, "settings") && !isPlainRecord(variation.settings, { allowConstructorKey: true })) continue;
       if (Object.hasOwn(variation, "styles") && !isPlainRecord(variation.styles)) continue;
       try {
         checkPresetReferences(
           mergeThemeSettings(theme.settings, variation.settings),
           mergeThemeStyles(theme.styles, variation.styles),
           `variation:${variation.slug}`,
+          !isRootTheme,
         );
       } catch {
         addError("theme_style_variation_invalid", `variation "${variation.slug}" has malformed or cyclic structure`);
@@ -1531,12 +1623,25 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
     }
   }
 
+  const sheetPrep = preprocessCss(stylesheet);
+  const fullPrep = preprocessCss(css);
+
+  if (sheetPrep.hasEscape || fullPrep.hasEscape) {
+    addError("theme_css_escape_forbidden", "CSS backslash escape sequences are forbidden");
+  }
+  if (sheetPrep.hasUnterminatedStringNewline || fullPrep.hasUnterminatedStringNewline) {
+    addError("theme_css_unterminated_string", "unescaped newline inside CSS quoted string is forbidden");
+  }
+  if ((stylesheet.length > 0 && !hasBalancedCssBraces(sheetPrep.stripped)) || !hasBalancedCssBraces(fullPrep.stripped)) {
+    addError("theme_css_unbalanced_braces", "CSS contains unbalanced { or } braces that could escape @layer wpx-theme");
+  }
+
+  const sheetScan = scanCssDeclarations(sheetPrep.stripped);
   const literalLookup = new Map(
     ["color", "gradient", "font-family", "shadow"].flatMap(category =>
       baseDeclared[category].map(([slug, val]) => [val.toLowerCase(), `${category}/${slug}`]),
     ),
   );
-  const sheetScan = scanCssDeclarations(stylesheet);
   for (const { prop, val } of sheetScan.decls) {
     if (prop.startsWith("--")) {
       const matchPreset = literalLookup.get(val.toLowerCase());
@@ -1546,10 +1651,10 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
     }
   }
 
-  // 4. Block styles & full CSS cascade / CSP obligations (across BOTH stylesheet & generated CSS)
+  // 4. Block styles & full CSS cascade / CSP obligations
   const declaredBlockStyleNames = new Set();
   const seenBlockStylePairs = new Set();
-  if (!Array.isArray(theme.blockStyles) || theme.blockStyles.length > 256) {
+  if (!isStrictArray(theme.blockStyles) || theme.blockStyles.length > 256) {
     addError("theme_block_style_type_invalid", "blockStyles must be an array of at most 256 items");
   } else {
     for (const style of theme.blockStyles) {
@@ -1557,7 +1662,7 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
         addError("theme_block_style_type_invalid", `blockStyle "${String(style?.name)}" uses unknown blockType "${String(style?.blockType)}"`);
         continue;
       }
-      if (!isNonEmptyKey(style.name) || !isLocalizedText(style.title)) {
+      if (!isSlugKey(style.name) || !isLocalizedText(style.title)) {
         addError("theme_block_style_type_invalid", `blockStyle "${String(style.name)}" has invalid name or localized title`);
         continue;
       }
@@ -1571,22 +1676,24 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
     }
   }
   const styledBlockNames = new Set([...css.matchAll(/\.is-style-([a-z0-9]+(?:-[a-z0-9]+)*)/g)].map(([, name]) => name));
-  for (const name of styledBlockNames) {
-    if (!declaredBlockStyleNames.has(name)) {
-      addError("theme_block_style_undeclared", `.is-style-${name} is styled in CSS but not declared in blockStyles`);
+  if (isRootTheme) {
+    for (const name of styledBlockNames) {
+      if (!declaredBlockStyleNames.has(name)) {
+        addError("theme_block_style_undeclared", `.is-style-${name} is styled in CSS but not declared in blockStyles`);
+      }
     }
-  }
-  for (const name of declaredBlockStyleNames) {
-    if (!styledBlockNames.has(name)) {
-      addError("theme_block_style_unstyled", `blockStyle "${name}" is declared in blockStyles but never styled in CSS`);
+    for (const name of declaredBlockStyleNames) {
+      if (!styledBlockNames.has(name)) {
+        addError("theme_block_style_unstyled", `blockStyle "${name}" is declared in blockStyles but never styled in CSS`);
+      }
     }
   }
 
-  const fullScan = scanCssDeclarations(css);
-  if (/@import\b/i.test(fullScan.commentStripped)) {
+  const fullScan = scanCssDeclarations(fullPrep.stripped);
+  if (/@import\b/i.test(fullPrep.stripped)) {
     addError("theme_css_import_forbidden", "@import cannot appear inside layered Theme stylesheet");
   }
-  if (/@charset\b/i.test(fullScan.commentStripped)) {
+  if (/@charset\b/i.test(fullPrep.stripped)) {
     addError("theme_css_charset_forbidden", "@charset cannot appear inside layered Theme stylesheet");
   }
   if (/<\/style/i.test(css)) {
@@ -1597,21 +1704,21 @@ export function validateThemeDefinition(theme, { themeDir } = {}) {
       addError("theme_css_important_forbidden", `!important on style-vocabulary property "${prop}" overrides Site layer`);
     }
   }
-  for (const url of scanCssUrls(css)) {
+  for (const url of scanCssUrls(fullPrep.stripped)) {
     if (isDisallowedCssUrl(url)) {
       addError("theme_css_external_url_forbidden", `CSS url("${url}") violates strict same-origin CSP`);
     }
   }
 
-  for (const [, varName] of css.matchAll(/var\(\s*(--[A-Za-z0-9_-]+)/g)) {
+  for (const varName of scanRequiredCustomVarRefs(fullPrep.stripped)) {
     if (!fullScan.customVars.has(varName)) {
       addError("theme_css_unresolved_var", `CSS references undefined custom property "${varName}"`);
     }
   }
 
   // 5. Optional source directory provenance & boundary checks
-  let sourceDigest;
-  if (themeDir !== undefined) {
+  let sourceDigest = _precheckedDigest;
+  if (themeDir !== undefined && _precheckedDigest === undefined) {
     try {
       sourceDigest = themeSourceDigest(themeDir);
       inspectThemeSourceFiles(themeDir, errors);
@@ -1703,6 +1810,21 @@ export async function runValidateThemeCli(argv, { stdout = process.stdout } = {}
       return emit({ ok: false, errors: [{ code: "theme_file_missing", message: `Cannot stat theme file: ${rawThemePath}` }] }, 1, json);
     }
 
+    const themeDir = args.has("theme-dir") ? path.resolve(args.get("theme-dir")) : path.dirname(resolvedThemePath);
+
+    // SHOULD 1: Static source inspection and digest check MUST run BEFORE `import()` executes theme code.
+    const preErrors = [];
+    let precheckedDigest;
+    try {
+      precheckedDigest = themeSourceDigest(themeDir);
+      inspectThemeSourceFiles(themeDir, preErrors, { extraEntryFile: resolvedThemePath });
+    } catch (error) {
+      preErrors.push({ code: "theme_source_invalid", message: error instanceof Error ? error.message : "theme_source_directory_invalid" });
+    }
+    if (preErrors.length > 0) {
+      return emit({ ok: false, errors: preErrors }, 1, json);
+    }
+
     let mod;
     try {
       mod = await import(pathToFileURL(resolvedThemePath).href);
@@ -1715,8 +1837,7 @@ export async function runValidateThemeCli(argv, { stdout = process.stdout } = {}
       return emit({ ok: false, errors: [{ code: "theme_export_not_found", message: "Could not locate exported ThemeDefinition" }] }, 1, json);
     }
 
-    const themeDir = args.has("theme-dir") ? path.resolve(args.get("theme-dir")) : path.dirname(resolvedThemePath);
-    const result = validateThemeDefinition(candidate, { themeDir });
+    const result = validateThemeDefinition(candidate, { themeDir, _precheckedDigest: precheckedDigest });
     return emit(result, result.ok ? 0 : 1, json);
   } catch (error) {
     return emit({ ok: false, errors: [{ code: "theme_validation_failed", message: error instanceof Error ? error.message : "Unexpected validation error" }] }, 1, true);

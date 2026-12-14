@@ -82,6 +82,89 @@ test("verifyThemeBoundary passes on repository and rejects bypasses, core import
   );
   assert.throws(() => verifyThemeBoundary(dir), /must import contract\/theme-api\.ts as types only/);
 
+  // Multi-line import split across lines must be caught (lexer, not line-based regex).
+  writeFileSync(markupPath, 'import fs\n  from "node:fs";\nexport const x = fs;\n');
+  assert.throws(() => verifyThemeBoundary(dir), /forbidden external package import "node:fs"/);
+
+  // Template literal nested dynamic import() and regex-literal quote trap must be caught.
+  writeFileSync(markupPath, 'export const a = /"/;\nexport const b = `${import("node:fs")}`;\nexport const c = /"/;\n');
+  assert.throws(() => verifyThemeBoundary(dir), /dynamic import\(\) is forbidden in themes/);
+
+  // Multi-line relative escape must be caught.
+  writeFileSync(markupPath, 'import {\n  helper\n} from "../../../outside.ts";\nexport const x = helper;\n');
+  assert.throws(() => verifyThemeBoundary(dir), /escapes theme directory/);
+
+  // 300-specifier import (> 256 tokens) must NOT truncate.
+  const manyIds = Array.from({ length: 160 }, (_, idx) => `s${idx}`).join(", ");
+  writeFileSync(markupPath, `import { ${manyIds} } from "node:fs";\nexport const n = s0;\n`);
+  assert.throws(() => verifyThemeBoundary(dir), /forbidden external package import "node:fs"/);
+
+  // Regex after if(...) / {} blocks vs division after .return keyword; plus // comments ended by \r / \u2028.
+  writeFileSync(markupPath, 'if (false) /"/; import fs from "node:fs"; /* " */\nexport const x = 1;\n');
+  assert.throws(() => verifyThemeBoundary(dir), /forbidden external package import "node:fs"/);
+  writeFileSync(markupPath, '{} /"/; import fs from "node:fs"; /* " */\nexport const x = 1;\n');
+  assert.throws(() => verifyThemeBoundary(dir), /forbidden external package import "node:fs"/);
+  writeFileSync(markupPath, '// comment\rimport fs from "node:fs";\nexport const x = fs;\n');
+  assert.throws(() => verifyThemeBoundary(dir), /forbidden external package import "node:fs"/);
+  writeFileSync(markupPath, '// comment\u2028eval("1");\n');
+  assert.throws(() => verifyThemeBoundary(dir), /forbidden ambient\/dynamic execution call "eval"/);
+  writeFileSync(markupPath, '({ return: 1 }).return / 2; eval("1"); const z = 1 / 2;\n');
+  assert.throws(() => verifyThemeBoundary(dir), /forbidden ambient\/dynamic execution call "eval"/);
+  // Regex after statement blocks: else {}, do {}, () => {}, export {}, label: {}, switch case/default {}, nested {{}}, ; {}
+  for (const snippet of [
+    'if (false) {} else {} /"/; import fs from "node:fs"; /* " */\n',
+    'do {} while (false); do {} /"/; import fs from "node:fs"; /* " */\n',
+    'const f = () => {}\n/"/; eval("1"); /* " */\n',
+    'export {}\n/"/; import fs from "node:fs"; /* " */\n',
+    'blk: {} /"/; import fs from "node:fs"; /* " */\n',
+    'switch (0) { case 1: {} /"/; eval("1"); /* " */\n default: {} /"/; eval("1"); /* " */ }\n',
+    'switch (0) { case true ? 1 : 2: {} /"/; eval("1"); /* " */\n }\n',
+    '{ {} /"/; eval("1"); /* " */\n }\n',
+    '; {} /"/; eval("1"); /* " */\n',
+  ]) {
+    writeFileSync(markupPath, snippet);
+    assert.throws(
+      () => verifyThemeBoundary(dir),
+      /forbidden (?:external package import "node:fs"|ambient\/dynamic execution call "eval")/,
+    );
+  }
+  // Object literal expressions after `=> ({})` and ternary `:` MUST parse `/` as division (not regex opening).
+  writeFileSync(
+    markupPath,
+    `${origMarkup}\nexport const g = () => ({}) / 2;\nexport const t = (true ? 1 : {}) / 2;\nexport const s = true ? "ok" : {} / 2;\n`,
+  );
+  assert.equal(verifyThemeBoundary(dir).ok, true);
+
+  // Unicode identifier escapes & decoded string specifier escapes.
+  writeFileSync(markupPath, 'export const e = \\u0065val("1");\n');
+  assert.throws(() => verifyThemeBoundary(dir), /forbidden ambient\/dynamic execution call "eval"/);
+  writeFileSync(markupPath, 'import "./\\x2e\\x2e/\\x2e\\x2e/outside.ts";\n');
+  assert.throws(() => verifyThemeBoundary(dir), /escapes theme directory/);
+
+  // ASI `export default 1 as Foo` followed by type-only import + `{ export: 1, from: "x" }` must NOT false-positive.
+  writeFileSync(
+    markupPath,
+    `${origMarkup}\nexport const obj = { export: 1, from: "x" };\nexport default 1 as unknown;\nimport type { ThemeMetadata } from "../../contract/theme-api.ts";\nexport type M = ThemeMetadata;\n`,
+  );
+  assert.equal(verifyThemeBoundary(dir).ok, true);
+
+  // Ambient/eval runtime APIs (including window.*, destructuring, .constructor, aliased/bracket CJS) must be caught.
+  for (const snippet of [
+    'export const e = eval("1");\n',
+    'export const f = new Function("return 1");\n',
+    'export const g = fetch("https://evil.example");\n',
+    'export const h = globalThis.crypto;\n',
+    'export const p = process.env;\n',
+    'export const w = new window.Function("return 1");\n',
+    'export const d = (() => { const { fetch: fn } = {}; return fn; })();\n',
+    'export const c = (() => {}).constructor("return 1");\n',
+    'export const r = ((req) => req("node:fs"))(require);\n',
+    'export const m = module["exports"];\n',
+  ]) {
+    writeFileSync(markupPath, snippet);
+    assert.throws(() => verifyThemeBoundary(dir), /forbidden (?:ambient\/dynamic execution call|CommonJS module loader)/);
+  }
+
   // Deceptive `{ type as x }` value import must NOT be treated as type-only.
   writeFileSync(
     markupPath,
@@ -101,6 +184,15 @@ test("verifyThemeBoundary passes on repository and rejects bypasses, core import
   writeFileSync(markupPath, `import type { ThemeNode } from "${coreRelSpec}";\nexport type N = ThemeNode;\n`);
   assert.throws(() => verifyThemeBoundary(dir), /references core monorepo paths/);
   writeFileSync(markupPath, origMarkup);
+
+  // Symlinked ancestor folder MUST pass while symlinked target `src/` dir MUST fail.
+  const nestedRoot = path.join(dir, "real-parent", "repo");
+  mkdirSync(path.dirname(nestedRoot), { recursive: true });
+  cpSync(path.join(dir, "src"), path.join(nestedRoot, "src"), { recursive: true });
+  cpSync(path.join(dir, "scripts"), path.join(nestedRoot, "scripts"), { recursive: true });
+  const symAncestor = path.join(dir, "sym-ancestor");
+  symlinkSync(path.join(dir, "real-parent"), symAncestor);
+  assert.equal(verifyThemeBoundary(path.join(symAncestor, "repo")).ok, true);
 
   // Whitespace dynamic `import ("pkg")` and computed dynamic import() in tooling/validator/themes must be caught.
   const scriptPath = path.join(dir, "scripts/build.mjs");

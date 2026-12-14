@@ -44,9 +44,10 @@ function assertRealDirectory(dirPath, code) {
   } catch {
     throw new Error(`${code}:missing:${dirPath}`);
   }
-  if (!st.isDirectory() || st.isSymbolicLink() || realpathSync(dirPath) !== path.join(realpathSync(path.dirname(dirPath)), path.basename(dirPath))) {
+  if (!st.isDirectory() || st.isSymbolicLink()) {
     throw new Error(`${code}:unsafe:${dirPath}`);
   }
+  return realpathSync(dirPath);
 }
 
 function listContractFiles(contractsDir) {
@@ -109,9 +110,15 @@ export function verifyContractsLock({
   repoRoot = DEFAULT_ROOT,
   coreDir = process.env.WPX_CORE_DIR,
 } = {}) {
-  const root = realpathSync(path.resolve(repoRoot));
-  const contractsDir = path.join(root, "contracts");
-  assertRealDirectory(contractsDir, "contracts_dir_invalid");
+  const unresolvedRoot = path.resolve(repoRoot);
+  const rootStat = lstatSync(unresolvedRoot);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    throw new Error(`contracts_root_invalid:unsafe:${unresolvedRoot}`);
+  }
+  const root = realpathSync(unresolvedRoot);
+  const contractsDir = assertRealDirectory(path.join(root, "contracts"), "contracts_dir_invalid");
+  const srcDir = assertRealDirectory(path.join(root, "src"), "contracts_src_dir_invalid");
+  const contractDir = assertRealDirectory(path.join(srcDir, "contract"), "contracts_src_dir_invalid");
 
   const lockPath = path.join(contractsDir, "contracts.lock.json");
   const lockRaw = readRegularUtf8(lockPath, "contracts_lock_unreadable");
@@ -180,8 +187,8 @@ export function verifyContractsLock({
     readRegularUtf8(path.join(contractsDir, "resources/v1/theme-customization.schema.json"), "customization_schema_unreadable").toString("utf8"),
   );
 
-  const constantsSource = readRegularUtf8(path.join(root, "src/contract/constants.mjs"), "contract_constants_unreadable").toString("utf8");
-  const contractSource = readRegularUtf8(path.join(root, "src/contract/theme-api.ts"), "contract_ts_unreadable").toString("utf8");
+  const constantsSource = readRegularUtf8(path.join(contractDir, "constants.mjs"), "contract_constants_unreadable").toString("utf8");
+  const contractSource = readRegularUtf8(path.join(contractDir, "theme-api.ts"), "contract_ts_unreadable").toString("utf8");
 
   if (matchAnchoredStringConstant(constantsSource, "THEME_API_VERSION") !== pcvDoc.themeApiVersion) {
     throw new Error("contracts_theme_api_version_drift");
@@ -224,7 +231,7 @@ export function verifyContractsLock({
     throw new Error("contracts_block_types_drift");
   }
 
-  const constantsDts = readRegularUtf8(path.join(root, "src/contract/constants.d.mts"), "contract_constants_dts_unreadable").toString("utf8");
+  const constantsDts = readRegularUtf8(path.join(contractDir, "constants.d.mts"), "contract_constants_dts_unreadable").toString("utf8");
   const requiredContractConstants = [
     "REGISTERED_POST_TYPE_KEYS",
     "STATIC_DOCUMENT_PROFILE",
