@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.webpagex.dev/common/post-type-key/v1",
+  "title": "Registered PostType key",
+  "type": "string",
+  "enum": [
+    "article",
+    "page",
+    "short-post"
+  ]
+}

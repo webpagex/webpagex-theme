@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "pcv": "1.0.0",
+  "themeApiVersion": "2",
+  "upstreamRepo": "webpagex/webpagex",
+  "upstreamCommit": "dd138c95e19aaccca1127a751e0914a284d63481",
+  "files": {
+    "common/v1/post-type-key.schema.json": {
+      "upstreamPath": "schemas/common/v1/post-type-key.schema.json",
+      "sha256": "2ca97e354bb9891d8254a17ccc47e2d27f5c96693f7201791d08332fe937ae7c"
+    },
+    "pcv.v1.json": {
+      "upstreamPath": "schemas/pcv.v1.json",
+      "sha256": "089aeb8d4c1f5c150d8f384319a33fccf879ad01d04f7fea19662b896a4162e1"
+    },
+    "projections/static-site/v1/content-page.schema.json": {
+      "upstreamPath": "schemas/projections/static-site/v1/content-page.schema.json",
+      "sha256": "281720639c2e361b9b41526fd3cee4428ea8bc14c533edb6e7e6dd528ce5d576"
+    },
+    "resources/v1/theme-customization.schema.json": {
+      "upstreamPath": "schemas/resources/v1/theme-customization.schema.json",
+      "sha256": "c293917c475c9da296e0fc342a9ebb38652b6a24d713e9be0c18c7b0fe41dc4e"
+    },
+    "themes/v1/build-receipt.schema.json": {
+      "upstreamPath": "schemas/themes/v1/build-receipt.schema.json",
+      "sha256": "dce5f3b607a55e972ad8f8469f44d0523577e4bef2923658f5d0b045fb20ee75"
+    },
+    "themes/v1/effective-context.schema.json": {
+      "upstreamPath": "schemas/themes/v1/effective-context.schema.json",
+      "sha256": "0c0a6bc1b32e3d2cb5835fa0b5a76776f3d3532e4cb2665c59aa053ad7f25476"
+    },
+    "themes/v1/preview-output.schema.json": {
+      "upstreamPath": "schemas/themes/v1/preview-output.schema.json",
+      "sha256": "23b2420402889ac2f41f82fbeaa358b0890cd21a1b9e23017e00bf802ac4dd6f"
+    },
+    "themes/v1/release-identity.schema.json": {
+      "upstreamPath": "schemas/themes/v1/release-identity.schema.json",
+      "sha256": "adc24e2b1635483d50f4246db1ff91837c7b3a1e8ea73d8ff6f308b736d72eb6"
+    },
+    "themes/v1/route-context.schema.json": {
+      "upstreamPath": "schemas/themes/v1/route-context.schema.json",
+      "sha256": "a0b5fd2c17da82aa52db1876acd56b307110725ad1cb408eff310a93a0ec0acc"
+    },
+    "themes/v1/template-explanation.schema.json": {
+      "upstreamPath": "schemas/themes/v1/template-explanation.schema.json",
+      "sha256": "531fbcf646e3a9e87f727bcf401bc4c8055283e6b64d4853121de8034e807806"
+    },
+    "themes/v1/work-status.schema.json": {
+      "upstreamPath": "schemas/themes/v1/work-status.schema.json",
+      "sha256": "3a624f52adf48ceba1ab60e5c5b30c2a8d433b013cfcc059af1454f403b10620"
+    }
+  }
+}

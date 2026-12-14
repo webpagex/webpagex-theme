@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.webpagex.dev/themes/preview-output/v1",
+  "title": "Private Theme preview representation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "html",
+    "stylesheet",
+    "receipt"
+  ],
+  "properties": {
+    "html": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2097152
+    },
+    "stylesheet": {
+      "type": "string",
+      "maxLength": 262144
+    },
+    "receipt": {
+      "$ref": "https://schemas.webpagex.dev/themes/build-receipt/v1"
+    }
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.webpagex.dev/projections/static-site/content-page/v1",
+  "title": "Static-site public-safe content page projection",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projectionVersion", "publicationId", "slotVersion", "publicContentDigest", "publishedAt", "path", "postType", "locale", "title", "generation", "disclosure", "body", "citations", "media", "taxonomy", "structuredData", "canonicalHolder"],
+  "dependentSchemas": {
+    "templateKey": { "properties": { "postType": { "$ref": "https://schemas.webpagex.dev/common/post-type-key/v1", "const": "page" } } }
+  },
+  "properties": {
+    "projectionVersion": { "const": 1 },
+    "publicationId": { "$ref": "https://schemas.webpagex.dev/common/uuid-v7/v1" },
+    "slotVersion": { "type": "integer", "minimum": 1 },
+    "publicContentDigest": { "$ref": "https://schemas.webpagex.dev/digest-profiles/revision-public-content-digest-ref/v1" },
+    "publishedAt": { "$ref": "https://schemas.webpagex.dev/common/instant/v1" },
+    "path": { "type": "string", "pattern": "^/[a-z0-9]+(?:-[a-z0-9]+)*(?:/[a-z0-9]+(?:-[a-z0-9]+)*)*/$", "maxLength": 2048 },
+    "postType": { "$ref": "https://schemas.webpagex.dev/common/post-type-key/v1" },
+    "templateKey": { "$ref": "https://schemas.webpagex.dev/themes/route-context/v1#/$defs/logicalTemplateKey" },
+    "locale": { "$ref": "https://schemas.webpagex.dev/common/locale/v1" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "excerpt": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "seo": { "$ref": "https://schemas.webpagex.dev/content/seo/v1" },
+    "generation": {
+      "description": "Material content-production provenance projected from the published content; not review, approval, or workflow state.",
+      "enum": ["human", "ai_assisted", "ai_generated", "unknown"]
+    },
+    "disclosure": { "$ref": "https://schemas.webpagex.dev/content/disclosure/v1" },
+    "body": { "$ref": "https://schemas.webpagex.dev/content/blocks/v1" },
+    "citations": {
+      "type": "array", "maxItems": 64,
+      "items": { "$ref": "https://schemas.webpagex.dev/content/public-citation/v1" }
+    },
+    "media": {
+      "type": "array", "maxItems": 64,
+      "items": { "$ref": "https://schemas.webpagex.dev/content/media-ref/v1" }
+    },
+    "taxonomy": {
+      "type": "object", "additionalProperties": false, "required": ["categories", "tags"],
+      "properties": {
+        "categories": { "type": "array", "maxItems": 100, "items": { "$ref": "https://schemas.webpagex.dev/digest-profiles/revision-public-content/v1#/$defs/term" } },
+        "tags": { "type": "array", "maxItems": 100, "items": { "$ref": "https://schemas.webpagex.dev/digest-profiles/revision-public-content/v1#/$defs/term" } }
+      }
+    },
+    "canonicalHolder": {
+      "description": "Who holds this Post's canonical URL (ADR-0036 D5). `origin` means the page's own route, which the renderer already computes; `syndication_link` names one recorded external item. No persistence identifier appears here: the projection is public-safe.",
+      "type": "object", "additionalProperties": false, "required": ["holder"],
+      "properties": {
+        "holder": { "enum": ["origin", "syndication_link"] },
+        "url": { "$ref": "https://schemas.webpagex.dev/common/safe-uri/v1" }
+      },
+      "if": { "properties": { "holder": { "const": "syndication_link" } }, "required": ["holder"] },
+      "then": { "properties": { "url": {} }, "required": ["url"] },
+      "else": { "not": { "properties": { "url": {} }, "required": ["url"] } }
+    },
+    "structuredData": {
+      "type": "object", "additionalProperties": false,
+      "required": ["@context", "@type", "headline", "inLanguage", "url", "datePublished"],
+      "properties": {
+        "@context": { "const": "https://schema.org" },
+        "@type": { "enum": ["Article", "WebPage"] },
+        "headline": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "inLanguage": { "$ref": "https://schemas.webpagex.dev/common/locale/v1" },
+        "url": { "$ref": "https://schemas.webpagex.dev/common/safe-uri/v1" },
+        "datePublished": { "$ref": "https://schemas.webpagex.dev/common/instant/v1" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    }
+  }
+}

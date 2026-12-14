@@ -1,0 +1,58 @@
+{
+  "name": "@webpagex/theme",
+  "version": "3.1.0",
+  "description": "Open-source WebpageX official Default Theme, Theme API v2 public contract types, and standalone theme validator.",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@12.29.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "files": [
+    "dist",
+    "src/contract/constants.mjs",
+    "src/contract/constants.d.mts",
+    "src/validator/validate-theme.mjs",
+    "src/validator/js-lexer.mjs",
+    "src/validator/content-block.mjs",
+    "contracts",
+    "LICENSE",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/themes/default/theme.d.ts",
+      "default": "./dist/themes/default/theme.js"
+    },
+    "./default": {
+      "types": "./dist/themes/default/theme.d.ts",
+      "default": "./dist/themes/default/theme.js"
+    },
+    "./contract": {
+      "types": "./dist/contract/theme-api.d.ts",
+      "default": "./dist/contract/theme-api.js"
+    },
+    "./validator": "./src/validator/validate-theme.mjs"
+  },
+  "bin": {
+    "wpx-validate-theme": "./src/validator/validate-theme.mjs"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "pnpm run build",
+    "typecheck": "tsc --noEmit",
+    "check:contracts": "node scripts/check-contracts-lock.mjs",
+    "check:boundary": "node scripts/check-theme-boundary.mjs",
+    "validate": "node src/validator/validate-theme.mjs --theme src/themes/default/theme.ts",
+    "test": "node --test --test-timeout=60000 tests/*.test.mjs",
+    "check": "pnpm run build && pnpm run typecheck && pnpm run check:contracts && pnpm run check:boundary && pnpm run validate && pnpm test"
+  },
+  "dependencies": {
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "react-dom": "19.3.1",
+    "typescript": "7.0.2"
+  }
+}
