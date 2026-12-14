@@ -39,6 +39,12 @@ Validate a Theme entrypoint from CLI:
 node src/validator/validate-theme.mjs --theme src/themes/default/theme.ts --json
 ```
 
+## Validator security model
+
+- `wpx-validate-theme` imports and executes the theme module to validate its exported `ThemeDefinition`; the static source scan (`src/validator/js-lexer.mjs` and `scripts/check-theme-boundary.mjs`) is a lint and defense-in-depth check, not a JavaScript sandbox (for example, dynamic computed property lookups such as `({})[k][k](...)` cannot be blocked purely statically).
+- When invoked outside an already-restricted permission environment, `wpx-validate-theme` imports and validates the theme inside a Node.js `--permission` child process with an empty environment (`env: {}`), read-only filesystem access scoped to the validator, the theme/entrypoint directories, the nearest `package.json`, and the `react` dependency, and no filesystem write, child-process, worker-thread, or native-addon access.
+- **Network caveat:** Node.js `--permission` does not restrict network access (nor full OS CPU/memory isolation). Validate untrusted third-party themes inside an isolated, network-disabled container in CI.
+
 ## Contributing
 
 Every change goes through a pull request and independent cross-review before

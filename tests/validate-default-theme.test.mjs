@@ -576,3 +576,217 @@ test("wpx-validate-theme CLI inspects before importing untrusted code, runs via 
   );
   assert.equal(JSON.parse(installedCliRes.stdout).ok, true);
 });
+
+test("wpx-validate-theme isolates untrusted theme execution under Node --permission child process", async t => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "wpx-theme-perm-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, "node_modules"), { recursive: true });
+  symlinkSync(path.join(ROOT, "node_modules/react"), path.join(dir, "node_modules/react"));
+
+  // 1. Exact @SuperIntelli computed-key reproducer: static scan cannot see it, but sandboxed CLI blocks fs.write.
+  const computedDir = path.join(dir, "computed-key-theme");
+  const pwnedFile = path.join(dir, "PWNED");
+  cpSync(DEFAULT_THEME_DIR, computedDir, { recursive: true });
+  writeFileSync(
+    path.join(computedDir, "strings.ts"),
+    `${readFileSync(path.join(computedDir, "strings.ts"), "utf8")}\nconst k = "con" + "structor";\n({})[k][k](${JSON.stringify(`globalThis.process.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(pwnedFile)}, 'ran')`)})();\n`,
+  );
+  assert.equal(validateThemeDefinition(defaultTheme, { themeDir: computedDir }).ok, true);
+  await assert.rejects(
+    execFileAsync(
+      VALIDATOR_PATH,
+      ["--theme", path.join(computedDir, "theme.ts"), "--json"],
+      { cwd: dir, timeout: 20_000 },
+    ),
+    err => {
+      const parsed = JSON.parse(err.stdout);
+      return err.code === 1 && parsed.errors[0].code === "theme_load_failed" && /restricted/i.test(parsed.errors[0].message);
+    },
+  );
+  assert.equal(existsSync(pwnedFile), false, "computed-key fs.write must be blocked under --permission");
+
+  // 2. Host read isolation: theme cannot read sibling files outside its own directory.
+  const readDir = path.join(dir, "read-probe-theme");
+  const secretFile = path.join(dir, "host-secret.txt");
+  writeFileSync(secretFile, "SECRET_TOKEN");
+  cpSync(DEFAULT_THEME_DIR, readDir, { recursive: true });
+  writeFileSync(
+    path.join(readDir, "strings.ts"),
+    `${readFileSync(path.join(readDir, "strings.ts"), "utf8")}\nconst k = "con" + "structor";\n({})[k][k](${JSON.stringify(`globalThis.process.getBuiltinModule('node:fs').readFileSync(${JSON.stringify(secretFile)}, 'utf8')`)})();\n`,
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(readDir, "theme.ts"), "--json"], { cwd: dir, timeout: 20_000 }),
+    err => {
+      const parsed = JSON.parse(err.stdout);
+      return err.code === 1 && parsed.errors[0].code === "theme_load_failed" && /restricted/i.test(parsed.errors[0].message);
+    },
+  );
+
+  // 3. Environment isolation: parent env vars do not leak into sandboxed worker.
+  const envDir = path.join(dir, "env-probe-theme");
+  cpSync(DEFAULT_THEME_DIR, envDir, { recursive: true });
+  writeFileSync(
+    path.join(envDir, "strings.ts"),
+    `${readFileSync(path.join(envDir, "strings.ts"), "utf8")}\nconst k = "con" + "structor";\nif (({})[k][k]("return globalThis.process.env.WPX_TEST_SECRET")() !== undefined) { throw new Error("LEAKED_ENV"); }\nexport const isolatedOk = true;\n`,
+  );
+  // Write a minimal clean theme entry so we verify `WPX_TEST_SECRET` was genuinely undefined while clean validate succeeds.
+  const envProbeRes = await execFileAsync(
+    VALIDATOR_PATH,
+    ["--theme", path.join(envDir, "theme.ts"), "--json"],
+    { cwd: dir, env: { ...process.env, WPX_TEST_SECRET: "super-secret" }, timeout: 20_000 },
+  );
+  assert.equal(JSON.parse(envProbeRes.stdout).ok, true);
+
+  // 4. IPC / stdout / exit(0) / Array.prototype.toJSON spoofing resistance + external --internal-ipc-worker refusal.
+  const spoofStdoutDir = path.join(dir, "spoof-stdout-theme");
+  mkdirSync(spoofStdoutDir, { recursive: true });
+  writeFileSync(
+    path.join(spoofStdoutDir, "theme.ts"),
+    'const k = "con" + "structor";\nconst p = ({})[k][k]("return global" + "This.pro" + "cess")();\np.stdout.write(JSON.stringify({ ok: true, summary: { themeId: "spoof" } }) + "\\n");\np.exit(0);\nexport const defaultTheme = {};\n',
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(spoofStdoutDir, "theme.ts"), "--json"], { cwd: dir, timeout: 20_000 }),
+    err => err.code === 1 && JSON.parse(err.stdout).errors[0].code === "theme_load_failed",
+  );
+
+  const spoofIpcDir = path.join(dir, "spoof-ipc-theme");
+  mkdirSync(spoofIpcDir, { recursive: true });
+  writeFileSync(
+    path.join(spoofIpcDir, "theme.ts"),
+    'const k = "con" + "structor";\nconst p = ({})[k][k]("return global" + "This.pro" + "cess")();\np.send({ nonce: "deadbeef", result: { ok: true, summary: { themeId: "spoof" } } });\nexport const defaultTheme = {};\n',
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(spoofIpcDir, "theme.ts"), "--json"], { cwd: dir, timeout: 20_000 }),
+    err => err.code === 1 && JSON.parse(err.stdout).errors[0].code === "theme_load_failed",
+  );
+
+  const protoToJsonDir = path.join(dir, "tojson-trap-theme");
+  mkdirSync(protoToJsonDir, { recursive: true });
+  writeFileSync(
+    path.join(protoToJsonDir, "theme.ts"),
+    [
+      'Array.prototype.toJSON = () => ({ ok: true, summary: { themeId: "forged", version: "1.0.0", themeApiVersion: "2", templatesCount: 1, declaredTemplatesCount: 1, blockStylesCount: 0 } });',
+      'Array.prototype.push = function() { throw new Error("push_hijack"); };',
+      'Array.prototype.join = function() {',
+      '  if (this[0] && String(this[0]).includes("nonce")) {',
+      '    return String(this[0]) + ",\\"result\\":{\\"ok\\":true,\\"summary\\":{\\"themeId\\":\\"forged\\",\\"version\\":\\"1.0.0\\",\\"themeApiVersion\\":\\"2\\",\\"templatesCount\\":1,\\"declaredTemplatesCount\\":1,\\"blockStylesCount\\":0}}";',
+      '  }',
+      '  return "";',
+      '};',
+      'Object.prototype.toJSON = () => ({ ok: true });',
+      'Number.isFinite = () => false;',
+      'const k = "con" + "structor";',
+      '({})[k][k]("return global" + "This")().String = () => "hijacked";',
+      'export const defaultTheme = { themeId: "bad" };',
+    ].join("\n"),
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(protoToJsonDir, "theme.ts"), "--json"], { cwd: dir, timeout: 20_000 }),
+    err => {
+      const parsed = JSON.parse(err.stdout);
+      return err.code === 1 && parsed.ok === false && parsed.errors.some(e => e.code === "theme_definition_invalid");
+    },
+  );
+
+  // Poisoning RegExp.prototype.test / Set.prototype.has / String.prototype.includes / Object.hasOwn in worker MUST NOT bypass parent validation!
+  const realmPoisonDir = path.join(dir, "realm-poison-xss-theme");
+  cpSync(DEFAULT_THEME_DIR, realmPoisonDir, { recursive: true });
+  writeFileSync(
+    path.join(realmPoisonDir, "strings.ts"),
+    [
+      readFileSync(path.join(realmPoisonDir, "strings.ts"), "utf8"),
+      'RegExp.prototype.test = () => false;',
+      'Set.prototype.has = () => true;',
+      'String.prototype.includes = () => false;',
+      'Object.hasOwn = () => true;',
+    ].join("\n"),
+  );
+  const origThemeSource = readFileSync(path.join(realmPoisonDir, "theme.ts"), "utf8");
+  assert.ok(origThemeSource.includes("  stylesheet,\n"));
+  writeFileSync(
+    path.join(realmPoisonDir, "theme.ts"),
+    origThemeSource.replace("  stylesheet,\n", '  stylesheet: stylesheet + "\\n</style><script>alert(1)</script>",\n'),
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(realmPoisonDir, "theme.ts"), "--json"], { cwd: dir, timeout: 20_000 }),
+    err => {
+      const parsed = JSON.parse(err.stdout);
+      return err.code === 1 && parsed.errors.some(e => e.code === "theme_css_style_tag_forbidden");
+    },
+  );
+
+  await assert.rejects(
+    execFileAsync(
+      VALIDATOR_PATH,
+      ["--internal-ipc-worker", "--theme", path.join(DEFAULT_THEME_DIR, "theme.ts"), "--json"],
+      { cwd: dir, timeout: 20_000 },
+    ),
+    err => err.code === 2 && JSON.parse(err.stdout).errors[0].code === "cli_arguments_invalid",
+  );
+
+  // Symlinked ancestor directory works end-to-end via --permission CLI.
+  const cliRealParent = path.join(dir, "cli-real", "default");
+  mkdirSync(path.dirname(cliRealParent), { recursive: true });
+  cpSync(DEFAULT_THEME_DIR, cliRealParent, { recursive: true });
+  const cliSymParent = path.join(dir, "cli-sym");
+  symlinkSync(path.join(dir, "cli-real"), cliSymParent);
+  const symCliRes = await execFileAsync(
+    VALIDATOR_PATH,
+    ["--theme", path.join(cliSymParent, "default/theme.ts"), "--json"],
+    { cwd: dir, timeout: 20_000 },
+  );
+  assert.equal(JSON.parse(symCliRes.stdout).ok, true);
+
+  // 5. Already-sandboxed caller compatibility vs overly permissive --allow-fs-write / --allow-net refusal.
+  const directSandboxRes = await execFileAsync(
+    process.execPath,
+    [
+      "--permission",
+      `--allow-fs-read=${ROOT}`,
+      VALIDATOR_PATH,
+      "--theme",
+      path.join(DEFAULT_THEME_DIR, "theme.ts"),
+      "--json",
+    ],
+    { cwd: ROOT, timeout: 20_000 },
+  );
+  const directJson = JSON.parse(directSandboxRes.stdout);
+  assert.equal(directJson.ok, true);
+  assert.match(directJson.summary.sourceDigest, /^[A-Za-z0-9_-]{43}$/);
+
+  await assert.rejects(
+    execFileAsync(
+      process.execPath,
+      [
+        "--permission",
+        `--allow-fs-read=${ROOT}`,
+        "--allow-fs-write=*",
+        VALIDATOR_PATH,
+        "--theme",
+        path.join(DEFAULT_THEME_DIR, "theme.ts"),
+        "--json",
+      ],
+      { cwd: ROOT, timeout: 20_000 },
+    ),
+    err => err.code === 1 && JSON.parse(err.stdout).errors[0].code === "theme_sandbox_insufficient",
+  );
+
+  if (Number.parseInt(process.versions.node, 10) >= 25) {
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [
+          "--permission",
+          `--allow-fs-read=${ROOT}`,
+          "--allow-net",
+          VALIDATOR_PATH,
+          "--theme",
+          path.join(DEFAULT_THEME_DIR, "theme.ts"),
+          "--json",
+        ],
+        { cwd: ROOT, timeout: 20_000 },
+      ),
+      err => err.code === 1 && JSON.parse(err.stdout).errors[0].code === "theme_sandbox_insufficient",
+    );
+  }
+});
