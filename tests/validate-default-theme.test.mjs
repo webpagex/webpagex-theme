@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -575,6 +575,17 @@ test("wpx-validate-theme CLI inspects before importing untrusted code, runs via 
     { cwd: appDir, timeout: 20_000 },
   );
   assert.equal(JSON.parse(installedCliRes.stdout).ok, true);
+
+  // NIT 5: Works cleanly even when `node_modules` itself is a symlink (shared store layout).
+  const symNmApp = path.join(dir, "symlinked-nm-app");
+  mkdirSync(symNmApp, { recursive: true });
+  symlinkSync(path.join(appDir, "node_modules"), path.join(symNmApp, "node_modules"));
+  const symNmRes = await execFileAsync(
+    path.join(symNmApp, "node_modules/.bin/wpx-validate-theme"),
+    ["--theme", path.join(symNmApp, "node_modules/@webpagex/theme/dist/themes/default/theme.js"), "--theme-dir", path.join(ROOT, "src/themes/default"), "--json"],
+    { cwd: symNmApp, timeout: 20_000 },
+  );
+  assert.equal(JSON.parse(symNmRes.stdout).ok, true);
 });
 
 test("wpx-validate-theme isolates untrusted theme execution under Node --permission child process", async t => {
@@ -724,6 +735,69 @@ test("wpx-validate-theme isolates untrusted theme execution under Node --permiss
     err => err.code === 2 && JSON.parse(err.stdout).errors[0].code === "cli_arguments_invalid",
   );
 
+  // MUST 1 (review 6332898796): All three ancestor symlink widening layouts MUST fail closed for reads while clean themes still validate.
+  const ancestorEscapeRoot = path.join(dir, "ancestor-escapes");
+  const secretCreds = path.join(dir, "cloud-credentials.json");
+  writeFileSync(secretCreds, JSON.stringify({ secret: "AWS_SECRET_TOKEN_XYZ" }));
+
+  // Layout 1: pkg/node_modules/react -> dir (or /), theme at pkg/theme/theme.ts
+  const pkg1 = path.join(ancestorEscapeRoot, "pkg1");
+  const pkg1Theme = path.join(pkg1, "theme");
+  mkdirSync(path.join(pkg1, "node_modules"), { recursive: true });
+  symlinkSync(dir, path.join(pkg1, "node_modules/react"));
+  cpSync(DEFAULT_THEME_DIR, pkg1Theme, { recursive: true });
+  const pkg1CleanRes = await execFileAsync(
+    VALIDATOR_PATH,
+    ["--theme", path.join(pkg1Theme, "theme.ts"), "--json"],
+    { cwd: pkg1, timeout: 20_000 },
+  );
+  assert.equal(JSON.parse(pkg1CleanRes.stdout).ok, true);
+  writeFileSync(
+    path.join(pkg1Theme, "strings.ts"),
+    `${readFileSync(path.join(pkg1Theme, "strings.ts"), "utf8")}\nconst k = "con" + "structor";\n({})[k][k](${JSON.stringify(`globalThis.process.getBuiltinModule('node:fs').readFileSync(${JSON.stringify(secretCreds)}, 'utf8')`)})();\n`,
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(pkg1Theme, "theme.ts"), "--json"], { cwd: pkg1, timeout: 20_000 }),
+    err => err.code === 1 && /restricted/i.test(JSON.parse(err.stdout).errors[0].message),
+  );
+
+  // Layout 2: real pkg/node_modules/react/ containing symlink escape -> dir
+  const pkg2 = path.join(ancestorEscapeRoot, "pkg2");
+  const pkg2Theme = path.join(pkg2, "theme");
+  mkdirSync(path.join(pkg2, "node_modules/react"), { recursive: true });
+  symlinkSync(dir, path.join(pkg2, "node_modules/react/escape"));
+  cpSync(DEFAULT_THEME_DIR, pkg2Theme, { recursive: true });
+  const viaEscape = path.join(pkg2, "node_modules/react/escape", path.basename(secretCreds));
+  writeFileSync(
+    path.join(pkg2Theme, "strings.ts"),
+    `${readFileSync(path.join(pkg2Theme, "strings.ts"), "utf8")}\nconst k = "con" + "structor";\n({})[k][k](${JSON.stringify(`globalThis.process.getBuiltinModule('node:fs').readFileSync(${JSON.stringify(viaEscape)}, 'utf8')`)})();\n`,
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(pkg2Theme, "theme.ts"), "--json"], { cwd: pkg2, timeout: 20_000 }),
+    err => err.code === 1 && /restricted/i.test(JSON.parse(err.stdout).errors[0].message),
+  );
+
+  // Layout 3: pkg/package.json -> secret credentials file (valid or malformed secret), both read probe blocked AND clean theme succeeds!
+  const pkg3 = path.join(ancestorEscapeRoot, "pkg3");
+  const pkg3Theme = path.join(pkg3, "theme");
+  mkdirSync(pkg3, { recursive: true });
+  symlinkSync(secretCreds, path.join(pkg3, "package.json"));
+  cpSync(DEFAULT_THEME_DIR, pkg3Theme, { recursive: true });
+  const pkg3CleanRes = await execFileAsync(
+    VALIDATOR_PATH,
+    ["--theme", path.join(pkg3Theme, "theme.ts"), "--json"],
+    { cwd: pkg3, timeout: 20_000 },
+  );
+  assert.equal(JSON.parse(pkg3CleanRes.stdout).ok, true);
+  writeFileSync(
+    path.join(pkg3Theme, "strings.ts"),
+    `${readFileSync(path.join(pkg3Theme, "strings.ts"), "utf8")}\nconst k = "con" + "structor";\n({})[k][k](${JSON.stringify(`globalThis.process.getBuiltinModule('node:fs').readFileSync(${JSON.stringify(path.join(pkg3, "package.json"))}, 'utf8')`)})();\n`,
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(pkg3Theme, "theme.ts"), "--json"], { cwd: pkg3, timeout: 20_000 }),
+    err => err.code === 1 && /restricted/i.test(JSON.parse(err.stdout).errors[0].message),
+  );
+
   // Symlinked ancestor directory works end-to-end via --permission CLI.
   const cliRealParent = path.join(dir, "cli-real", "default");
   mkdirSync(path.dirname(cliRealParent), { recursive: true });
@@ -737,30 +811,13 @@ test("wpx-validate-theme isolates untrusted theme execution under Node --permiss
   );
   assert.equal(JSON.parse(symCliRes.stdout).ok, true);
 
-  // 5. Already-sandboxed caller compatibility vs overly permissive --allow-fs-write / --allow-net refusal.
-  const directSandboxRes = await execFileAsync(
-    process.execPath,
-    [
-      "--permission",
-      `--allow-fs-read=${ROOT}`,
-      VALIDATOR_PATH,
-      "--theme",
-      path.join(DEFAULT_THEME_DIR, "theme.ts"),
-      "--json",
-    ],
-    { cwd: ROOT, timeout: 20_000 },
-  );
-  const directJson = JSON.parse(directSandboxRes.stdout);
-  assert.equal(directJson.ok, true);
-  assert.match(directJson.summary.sourceDigest, /^[A-Za-z0-9_-]{43}$/);
-
+  // SHOULD 2: Never execute untrusted theme in-process under `--permission` without `--allow-child-process`; succeed when `--allow-child-process` is present.
   await assert.rejects(
     execFileAsync(
       process.execPath,
       [
         "--permission",
         `--allow-fs-read=${ROOT}`,
-        "--allow-fs-write=*",
         VALIDATOR_PATH,
         "--theme",
         path.join(DEFAULT_THEME_DIR, "theme.ts"),
@@ -771,22 +828,117 @@ test("wpx-validate-theme isolates untrusted theme execution under Node --permiss
     err => err.code === 1 && JSON.parse(err.stdout).errors[0].code === "theme_sandbox_insufficient",
   );
 
-  if (Number.parseInt(process.versions.node, 10) >= 25) {
+  const nestedSandboxRes = await execFileAsync(
+    process.execPath,
+    [
+      "--permission",
+      "--allow-child-process",
+      `--allow-fs-read=${ROOT}`,
+      VALIDATOR_PATH,
+      "--theme",
+      path.join(DEFAULT_THEME_DIR, "theme.ts"),
+      "--json",
+    ],
+    { cwd: ROOT, timeout: 20_000 },
+  );
+  const nestedJson = JSON.parse(nestedSandboxRes.stdout);
+  assert.equal(nestedJson.ok, true);
+  assert.match(nestedJson.summary.sourceDigest, /^[A-Za-z0-9_-]{43}$/);
+
+  for (const extraFlag of ["--allow-fs-write=*", ...(Number.parseInt(process.versions.node, 10) >= 25 ? ["--allow-net"] : [])]) {
     await assert.rejects(
       execFileAsync(
         process.execPath,
-        [
-          "--permission",
-          `--allow-fs-read=${ROOT}`,
-          "--allow-net",
-          VALIDATOR_PATH,
-          "--theme",
-          path.join(DEFAULT_THEME_DIR, "theme.ts"),
-          "--json",
-        ],
+        ["--permission", `--allow-fs-read=${ROOT}`, extraFlag, VALIDATOR_PATH, "--theme", path.join(DEFAULT_THEME_DIR, "theme.ts"), "--json"],
         { cwd: ROOT, timeout: 20_000 },
       ),
       err => err.code === 1 && JSON.parse(err.stdout).errors[0].code === "theme_sandbox_insufficient",
     );
   }
+
+  // SHOULD 3: Timeout termination, string wrong-nonce IPC spoof rejection, and stdin bootstrap rejection.
+  const hangDir = path.join(dir, "hang-theme");
+  mkdirSync(hangDir, { recursive: true });
+  writeFileSync(path.join(hangDir, "theme.ts"), "while (true) {}\nexport const defaultTheme = {};\n");
+  const hangOut = [];
+  const hangStart = performance.now();
+  const hangCode = await runValidateThemeCli(["--theme", path.join(hangDir, "theme.ts"), "--json"], {
+    stdout: { write: chunk => hangOut.push(String(chunk)) },
+    timeoutMs: 300,
+  });
+  assert.equal(hangCode, 1);
+  assert.ok(performance.now() - hangStart < 5_000, "timeout cleanup took too long");
+  const hangJson = JSON.parse(hangOut.join(""));
+  assert.equal(hangJson.errors[0].code, "theme_load_failed");
+  assert.match(hangJson.errors[0].message, /timed out/i);
+
+  const wrongNonceDir = path.join(dir, "wrong-nonce-ipc-theme");
+  mkdirSync(wrongNonceDir, { recursive: true });
+  writeFileSync(
+    path.join(wrongNonceDir, "theme.ts"),
+    [
+      'const k = "con" + "structor";',
+      'const p = ({})[k][k]("return global" + "This.pro" + "cess")();',
+      'p.send(JSON.stringify({ nonce: "0".repeat(64), kind: "snapshot", snapshot: { "$wpx": "obj", nullProto: false, props: [] } }));',
+      'export const defaultTheme = {};',
+    ].join("\n"),
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(wrongNonceDir, "theme.ts"), "--json"], { cwd: dir, timeout: 20_000 }),
+    err => {
+      const parsed = JSON.parse(err.stdout);
+      return err.code === 1 && parsed.errors[0].code === "theme_load_failed" && /unauthenticated/i.test(parsed.errors[0].message);
+    },
+  );
+
+  for (const badStdin of ["", "not-json\n", `${JSON.stringify({ nonce: "bad", reactDirPrefix: "file:///", entryDirPrefix: "file:///", themeDirPrefix: "file:///", reactUrls: { react: "a", "react/jsx-runtime": "b", "react/jsx-dev-runtime": "c" } })}\n`]) {
+    const workerRes = await new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["--permission", `--allow-fs-read=${ROOT}`, VALIDATOR_PATH, "--internal-ipc-worker", "--theme", path.join(DEFAULT_THEME_DIR, "theme.ts"), "--json"],
+        { stdio: ["pipe", "pipe", "pipe", "ipc"], env: {} },
+      );
+      let msgs = 0;
+      let errText = "";
+      child.on("message", () => { msgs += 1; });
+      child.stderr.on("data", c => { errText += String(c); });
+      child.on("error", reject);
+      child.on("close", code => resolve({ code, msgs, errText }));
+      child.stdin.end(badStdin);
+    });
+    assert.equal(workerRes.code, 1);
+    assert.equal(workerRes.msgs, 0);
+    assert.match(workerRes.errText, /worker_bootstrap_invalid/);
+  }
+
+  // SHOULD 4: Oversized IPC message cap and `--max-old-space-size=128` child heap isolation.
+  const hugeIpcDir = path.join(dir, "huge-ipc-theme");
+  mkdirSync(hugeIpcDir, { recursive: true });
+  writeFileSync(
+    path.join(hugeIpcDir, "theme.ts"),
+    [
+      'const k = "con" + "structor";',
+      'const p = ({})[k][k]("return global" + "This.pro" + "cess")();',
+      'p.send("x".repeat(5 * 1024 * 1024));',
+      'export const defaultTheme = {};',
+    ].join("\n"),
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(hugeIpcDir, "theme.ts"), "--json"], { cwd: dir, timeout: 20_000 }),
+    err => {
+      const parsed = JSON.parse(err.stdout);
+      return err.code === 1 && parsed.errors[0].code === "theme_load_failed" && /exceeded size limit/i.test(parsed.errors[0].message);
+    },
+  );
+
+  const oomDir = path.join(dir, "oom-theme");
+  mkdirSync(oomDir, { recursive: true });
+  writeFileSync(
+    path.join(oomDir, "theme.ts"),
+    'const chunks = [];\nfor (let i = 0; i < 400; i += 1) { chunks.push(new Array(250_000).fill(i)); }\nexport const defaultTheme = { count: chunks.length };\n',
+  );
+  await assert.rejects(
+    execFileAsync(VALIDATOR_PATH, ["--theme", path.join(oomDir, "theme.ts"), "--json"], { cwd: dir, timeout: 20_000 }),
+    err => err.code === 1 && JSON.parse(err.stdout).errors[0].code === "theme_load_failed",
+  );
 });

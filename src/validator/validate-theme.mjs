@@ -6,7 +6,8 @@
  */
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { registerHooks } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -380,14 +381,14 @@ function walkAndInspectDir(realRootDir, errors) {
       const rel = relative ? `${relative}/${name}` : name;
       const abs = path.join(realRootDir, rel);
       const st = lstatSync(abs);
-      if (st.isSymbolicLink()) {
+      if (st.isSymbolicLink() || (!st.isDirectory() && !st.isFile())) {
         throw new Error(`theme_source_entry_invalid:${rel}`);
       }
       if (st.isDirectory()) {
         visit(rel);
         continue;
       }
-      if (!st.isFile() || !/\.(?:[cm]?ts|[cm]?js)$/.test(name)) continue;
+      if (!/\.(?:[cm]?ts|[cm]?js)$/.test(name)) continue;
       inspectedAbs.add(abs);
       inspectSingleSourceFile(abs, realRootDir, rel, errors);
     }
@@ -1755,6 +1756,9 @@ const VALIDATOR_FILE = (() => {
 })();
 const WORKER_TIMEOUT_MS = 15_000;
 const WORKER_MAX_STDIO_BYTES = 256 * 1024;
+const WORKER_MAX_IPC_BYTES = 4 * 1024 * 1024;
+const WORKER_MAX_OLD_SPACE_MB = 128;
+const WORKER_BOOTSTRAP_MAX_BYTES = 8192;
 const RESTRICTED_PERMISSION_SCOPES = [
   "fs.write", "child", "worker", "addons",
   "net", "ffi", "wasi", "inspector", "fs.vfs", "openssl-store",
@@ -1773,77 +1777,28 @@ function isRestrictedPermissionEnv() {
   return true;
 }
 
-function addReactPackagePaths(startDir, targetSet) {
-  let dir = startDir;
-  for (let depth = 0; depth < 32; depth += 1) {
-    const candidate = path.join(dir, "node_modules", "react");
-    try {
-      lstatSync(candidate);
-      let hop = candidate;
-      for (let hops = 0; hops < 16; hops += 1) {
-        targetSet.add(hop);
-        const st = lstatSync(hop);
-        if (!st.isSymbolicLink()) break;
-        const linkTarget = readlinkSync(hop);
-        hop = path.resolve(path.dirname(hop), linkTarget);
-      }
-      targetSet.add(realpathSync(candidate));
-    } catch {
-      // Ignore absent node_modules/react at this ancestor.
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
+function resolveValidatorReact() {
+  const resolveRealPath = specifier => realpathSync(fileURLToPath(import.meta.resolve(specifier)));
+  const reactDir = path.dirname(resolveRealPath("react/package.json"));
+  const reactUrls = Object.create(null);
+  reactUrls.react = pathToFileURL(resolveRealPath("react")).href;
+  reactUrls["react/jsx-runtime"] = pathToFileURL(resolveRealPath("react/jsx-runtime")).href;
+  reactUrls["react/jsx-dev-runtime"] = pathToFileURL(resolveRealPath("react/jsx-dev-runtime")).href;
+  return {
+    reactDir,
+    reactDirPrefix: pathToFileURL(`${reactDir}${path.sep}`).href,
+    reactUrls,
+  };
 }
 
-function addNearestPackageJson(startDir, targetSet) {
-  let dir = startDir;
-  for (let depth = 0; depth < 32; depth += 1) {
-    const pkgFile = path.join(dir, "package.json");
-    try {
-      const st = lstatSync(pkgFile);
-      if (st.isFile() || st.isSymbolicLink()) {
-        targetSet.add(pkgFile);
-        try {
-          targetSet.add(realpathSync(pkgFile));
-        } catch {
-          // Ignore dangling target.
-        }
-        break;
-      }
-    } catch {
-      // Continue walking upward.
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-}
-
-function collectAllowedReadPaths(resolvedThemePath, rawThemePath, resolvedThemeDir, rawThemeDir) {
+function collectAllowedReadPaths(resolvedThemePath, resolvedThemeDir, reactDir) {
   const allowed = new Set();
   const validatorPkgRoot = realpathSync(path.resolve(path.dirname(VALIDATOR_FILE), "..", ".."));
   allowed.add(path.join(validatorPkgRoot, "src"));
   allowed.add(path.join(validatorPkgRoot, "package.json"));
-
-  const resolvedEntryDir = realpathSync(path.dirname(resolvedThemePath));
-  const resolvedThemeRoot = realpathSync(resolvedThemeDir);
-  allowed.add(resolvedEntryDir);
-  allowed.add(resolvedThemeRoot);
-
-  const rawEntryDir = path.dirname(rawThemePath);
-  addNearestPackageJson(resolvedEntryDir, allowed);
-  addNearestPackageJson(resolvedThemeRoot, allowed);
-  addNearestPackageJson(rawEntryDir, allowed);
-  addNearestPackageJson(rawThemeDir, allowed);
-
-  addReactPackagePaths(resolvedEntryDir, allowed);
-  addReactPackagePaths(rawEntryDir, allowed);
-  addReactPackagePaths(resolvedThemeRoot, allowed);
-  addReactPackagePaths(rawThemeDir, allowed);
-  addReactPackagePaths(validatorPkgRoot, allowed);
-
+  allowed.add(reactDir);
+  allowed.add(realpathSync(resolvedThemeDir));
+  allowed.add(realpathSync(path.dirname(resolvedThemePath)));
   return [...allowed];
 }
 
@@ -1877,18 +1832,7 @@ function parseCliFlags(argv, { allowInternalWorker = false } = {}) {
   return { args, json, internalIpcWorker };
 }
 
-function selectThemeExport(mod, exportName) {
-  if (exportName !== undefined) {
-    return typeof exportName === "string" && Object.hasOwn(mod, exportName) ? mod[exportName] : null;
-  }
-  if (Object.hasOwn(mod, "defaultTheme") && isPlainRecord(mod.defaultTheme)) return mod.defaultTheme;
-  if (Object.hasOwn(mod, "default") && isPlainRecord(mod.default)) return mod.default;
-  const candidates = Object.entries(mod).filter(([, val]) => isPlainRecord(val) && typeof val.themeId === "string");
-  if (candidates.length === 1) return candidates[0][1];
-  return null;
-}
-
-function readWorkerNonceFromStdin() {
+function readWorkerBootstrapFromStdin() {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -1902,8 +1846,8 @@ function readWorkerNonceFromStdin() {
       if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
       total += buf.length;
-      if (total > 256) {
-        fail("worker_nonce_overflow");
+      if (total > WORKER_BOOTSTRAP_MAX_BYTES) {
+        fail("worker_bootstrap_overflow");
         return;
       }
       chunks.push(buf);
@@ -1912,12 +1856,31 @@ function readWorkerNonceFromStdin() {
     process.stdin.on("end", () => {
       if (settled) return;
       settled = true;
-      const raw = Buffer.concat(chunks).toString("utf8").trim();
-      if (!/^[a-f0-9]{64}$/.test(raw)) {
-        reject(new Error("worker_nonce_invalid"));
+      let parsed;
+      try {
+        parsed = JSON.parse(Buffer.concat(chunks).toString("utf8").trim());
+      } catch {
+        reject(new Error("worker_bootstrap_invalid"));
         return;
       }
-      resolve(raw);
+      if (
+        !parsed
+        || typeof parsed !== "object"
+        || typeof parsed.nonce !== "string"
+        || !/^[a-f0-9]{64}$/.test(parsed.nonce)
+        || typeof parsed.reactDirPrefix !== "string"
+        || typeof parsed.entryDirPrefix !== "string"
+        || typeof parsed.themeDirPrefix !== "string"
+        || !parsed.reactUrls
+        || typeof parsed.reactUrls !== "object"
+        || typeof parsed.reactUrls.react !== "string"
+        || typeof parsed.reactUrls["react/jsx-runtime"] !== "string"
+        || typeof parsed.reactUrls["react/jsx-dev-runtime"] !== "string"
+      ) {
+        reject(new Error("worker_bootstrap_invalid"));
+        return;
+      }
+      resolve(parsed);
     });
   });
 }
@@ -1939,6 +1902,12 @@ async function runSandboxedWorker(resolvedThemePath, exportName) {
   const origByteLengthGetter = origGetOwnPropDesc(origObjectGetPrototypeOf(Uint8Array.prototype), "byteLength")?.get;
   const origSend = process.send.bind(process);
   const origExit = process.exit.bind(process);
+  const origURL = URL;
+  const origError = Error;
+  const origStartsWith = String.prototype.startsWith;
+  const origEndsWith = String.prototype.endsWith;
+  const origIncludes = String.prototype.includes;
+  const resolvedThemeUrl = pathToFileURL(resolvedThemePath).href;
 
   const safeErrorMessage = (error, fallback) => {
     if (typeof error === "string") return error;
@@ -2060,17 +2029,62 @@ async function runSandboxedWorker(resolvedThemePath, exportName) {
     origSend(raw, () => origExit(1));
   };
 
-  let nonce;
+  let bootstrap;
   try {
-    nonce = await readWorkerNonceFromStdin();
+    bootstrap = await readWorkerBootstrapFromStdin();
   } catch (error) {
-    process.stderr.write(`${safeErrorMessage(error, "worker_nonce_error")}\n`);
+    process.stderr.write(`${safeErrorMessage(error, "worker_bootstrap_error")}\n`);
     return 1;
   }
 
+  const nonce = bootstrap.nonce;
+  const pinnedReactDirPrefix = bootstrap.reactDirPrefix;
+  const pinnedEntryDirPrefix = bootstrap.entryDirPrefix;
+  const pinnedThemeDirPrefix = bootstrap.themeDirPrefix;
+  const pinnedReactUrls = origObjectCreate(null);
+  pinnedReactUrls.react = bootstrap.reactUrls.react;
+  pinnedReactUrls["react/jsx-runtime"] = bootstrap.reactUrls["react/jsx-runtime"];
+  pinnedReactUrls["react/jsx-dev-runtime"] = bootstrap.reactUrls["react/jsx-dev-runtime"];
+
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (origObjectHasOwn(pinnedReactUrls, specifier)) {
+        return { url: pinnedReactUrls[specifier], format: "commonjs", shortCircuit: true };
+      }
+      const parentUrl = context ? context.parentURL : undefined;
+      if (typeof parentUrl === "string" && origStartsWith.call(parentUrl, pinnedReactDirPrefix)) {
+        const resolved = nextResolve(specifier, context);
+        if (resolved && typeof resolved.url === "string" && origStartsWith.call(resolved.url, pinnedReactDirPrefix)) {
+          return resolved;
+        }
+        throw new origError("Forbidden dependency resolution outside pinned react");
+      }
+      if (
+        specifier === resolvedThemeUrl
+        || origStartsWith.call(specifier, "./")
+        || origStartsWith.call(specifier, "../")
+      ) {
+        const targetUrl = new origURL(specifier, parentUrl || resolvedThemeUrl).href;
+        if (
+          !origIncludes.call(targetUrl, "?")
+          && !origIncludes.call(targetUrl, "#")
+          && (origStartsWith.call(targetUrl, pinnedEntryDirPrefix) || origStartsWith.call(targetUrl, pinnedThemeDirPrefix))
+        ) {
+          if (origEndsWith.call(targetUrl, ".ts") || origEndsWith.call(targetUrl, ".mts")) {
+            return { url: targetUrl, format: "module-typescript", shortCircuit: true };
+          }
+          if (origEndsWith.call(targetUrl, ".js") || origEndsWith.call(targetUrl, ".mjs")) {
+            return { url: targetUrl, format: "module", shortCircuit: true };
+          }
+        }
+      }
+      throw new origError("Forbidden theme module import: " + origString(specifier));
+    },
+  });
+
   let mod;
   try {
-    mod = await import(pathToFileURL(resolvedThemePath).href);
+    mod = await import(resolvedThemeUrl);
   } catch (error) {
     sendErrorAndExit(nonce, "theme_load_failed", safeErrorMessage(error, "Failed to import theme module"));
     return 1;
@@ -2096,12 +2110,12 @@ async function runSandboxedWorker(resolvedThemePath, exportName) {
     return 1;
   }
 
-  if (snapshotJson.length > 8 * 1024 * 1024) {
-    sendErrorAndExit(nonce, "theme_validation_failed", "Serialized theme definition snapshot exceeds 8 MiB limit");
+  const raw = '{"nonce":' + origJsonStringify(nonce) + ',"kind":"snapshot","snapshot":' + snapshotJson + "}";
+  if (raw.length > WORKER_MAX_IPC_BYTES) {
+    sendErrorAndExit(nonce, "theme_load_failed", "Serialized theme definition snapshot exceeds IPC size limit");
     return 1;
   }
 
-  const raw = '{"nonce":' + origJsonStringify(nonce) + ',"kind":"snapshot","snapshot":' + snapshotJson + "}";
   origSend(raw, () => origExit(0));
   return 0;
 }
@@ -2190,13 +2204,25 @@ function normalizeWorkerMessage(raw) {
   return null;
 }
 
-function runThemeInSandboxedChild({ resolvedThemePath, rawThemePath, themeDir, rawThemeDir, exportName, timeoutMs }) {
+function runThemeInSandboxedChild({ resolvedThemePath, resolvedThemeDir, exportName, timeoutMs }) {
   return new Promise(resolve => {
+    let validatorReact;
+    try {
+      validatorReact = resolveValidatorReact();
+    } catch (error) {
+      resolve({
+        kind: "error",
+        errors: [{ code: "theme_load_failed", message: error instanceof Error ? error.message : "Failed to resolve validator react dependency" }],
+      });
+      return;
+    }
+
     const nonce = randomBytes(32).toString("hex");
-    const allowReadArgs = collectAllowedReadPaths(resolvedThemePath, rawThemePath, themeDir, rawThemeDir)
+    const allowReadArgs = collectAllowedReadPaths(resolvedThemePath, resolvedThemeDir, validatorReact.reactDir)
       .map(p => `--allow-fs-read=${p}`);
     const childArgs = [
       "--permission",
+      `--max-old-space-size=${WORKER_MAX_OLD_SPACE_MB}`,
       ...allowReadArgs,
       VALIDATOR_FILE,
       "--internal-ipc-worker",
@@ -2205,6 +2231,13 @@ function runThemeInSandboxedChild({ resolvedThemePath, rawThemePath, themeDir, r
       ...(exportName !== undefined ? ["--export", exportName] : []),
       "--json",
     ];
+    const bootstrapPayload = JSON.stringify({
+      nonce,
+      reactDirPrefix: validatorReact.reactDirPrefix,
+      reactUrls: validatorReact.reactUrls,
+      entryDirPrefix: pathToFileURL(`${realpathSync(path.dirname(resolvedThemePath))}${path.sep}`).href,
+      themeDirPrefix: pathToFileURL(`${realpathSync(resolvedThemeDir)}${path.sep}`).href,
+    });
 
     const child = spawn(process.execPath, childArgs, {
       stdio: ["pipe", "pipe", "pipe", "ipc"],
@@ -2261,7 +2294,7 @@ function runThemeInSandboxedChild({ resolvedThemePath, rawThemePath, themeDir, r
     child.stdout?.on("data", chunk => onStdioChunk(chunk, false));
     child.stderr?.on("data", chunk => onStdioChunk(chunk, true));
     child.stdin?.on("error", () => {});
-    child.stdin?.end(`${nonce}\n`);
+    child.stdin?.end(`${bootstrapPayload}\n`);
 
     child.on("message", msg => {
       if (settled) return;
@@ -2271,6 +2304,10 @@ function runThemeInSandboxedChild({ resolvedThemePath, rawThemePath, themeDir, r
       }
       if (typeof msg !== "string") {
         failEarly("theme_load_failed", "Malformed non-string IPC response from sandboxed theme worker");
+        return;
+      }
+      if (msg.length > WORKER_MAX_IPC_BYTES) {
+        failEarly("theme_load_failed", "Sandboxed theme worker IPC message exceeded size limit");
         return;
       }
       let envelope;
@@ -2360,8 +2397,7 @@ export async function runValidateThemeCli(argv, { stdout = process.stdout, timeo
       return await runSandboxedWorker(resolvedThemePath, args.get("export"));
     }
 
-    const rawThemeDir = args.has("theme-dir") ? path.resolve(args.get("theme-dir")) : path.dirname(resolvedThemePath);
-    const themeDir = rawThemeDir;
+    const themeDir = args.has("theme-dir") ? path.resolve(args.get("theme-dir")) : path.dirname(resolvedThemePath);
 
     // SHOULD 1: Static source inspection and digest check MUST run BEFORE `import()` executes theme code.
     const preErrors = [];
@@ -2376,28 +2412,13 @@ export async function runValidateThemeCli(argv, { stdout = process.stdout, timeo
       return emit({ ok: false, errors: preErrors }, 1, json);
     }
 
-    if (isRestrictedPermissionEnv()) {
-      let mod;
-      try {
-        mod = await import(pathToFileURL(resolvedThemePath).href);
-      } catch (error) {
-        return emit({ ok: false, errors: [{ code: "theme_load_failed", message: error instanceof Error ? error.message : "Failed to import theme module" }] }, 1, json);
-      }
-      const candidate = selectThemeExport(mod, args.get("export"));
-      if (!candidate) {
-        return emit({ ok: false, errors: [{ code: "theme_export_not_found", message: "Could not locate exported ThemeDefinition" }] }, 1, json);
-      }
-      const result = validateThemeDefinition(candidate, { themeDir, _precheckedDigest: precheckedDigest });
-      return emit(result, result.ok ? 0 : 1, json);
-    }
-
     if (process.permission !== undefined && !process.permission.has("child")) {
       return emit({
         ok: false,
         errors: [
           {
             code: "theme_sandbox_insufficient",
-            message: "Refusing to import theme while prohibited permission scopes (e.g. fs.write, net, worker, addons, ffi) are enabled without child process isolation",
+            message: "Refusing to import theme in-process; child process isolation requires --allow-child-process when running under --permission",
           },
         ],
       }, 1, json);
@@ -2405,9 +2426,7 @@ export async function runValidateThemeCli(argv, { stdout = process.stdout, timeo
 
     const workerOutcome = await runThemeInSandboxedChild({
       resolvedThemePath,
-      rawThemePath,
-      themeDir,
-      rawThemeDir,
+      resolvedThemeDir: realpathSync(themeDir),
       exportName: args.get("export"),
       timeoutMs,
     });
