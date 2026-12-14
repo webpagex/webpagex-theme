@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.webpagex.dev/themes/template-explanation/v1",
+  "title": "Theme classic template explanation",
+  "description": "Core-produced, non-executable explanation of one WordPress classic 6.8 template lookup. It exposes logical candidate keys and origins only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["hierarchyVersion", "candidates", "selected", "probes"],
+  "properties": {
+    "hierarchyVersion": { "const": "wordpress-classic-6.8" },
+    "candidates": {
+      "type": "array", "minItems": 1, "maxItems": 64,
+      "items": { "$ref": "#/$defs/logicalTemplateKey" }
+    },
+    "selected": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object", "additionalProperties": false, "required": ["key", "origin"],
+          "properties": {
+            "key": { "$ref": "#/$defs/logicalTemplateKey" },
+            "origin": { "$ref": "#/$defs/origin" }
+          }
+        }
+      ]
+    },
+    "probes": {
+      "type": "array", "maxItems": 192,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["key", "origin", "hit"],
+        "properties": {
+          "key": { "$ref": "#/$defs/logicalTemplateKey" },
+          "origin": { "$ref": "#/$defs/origin" },
+          "hit": { "type": "boolean" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "origin": { "enum": ["child", "parent", "platform"] },
+    "logicalTemplateKey": {
+      "type": "string", "minLength": 1, "maxLength": 240,
+      "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^\\s.%\\\\/\\u0000-\\u001f\\u007f:?#<>\"'`]+(?:/[^\\s.%\\\\/\\u0000-\\u001f\\u007f:?#<>\"'`]+)*$"
+    }
+  }
+}

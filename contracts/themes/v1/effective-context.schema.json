@@ -1,0 +1,444 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.webpagex.dev/themes/effective-context/v1",
+  "title": "Effective Theme API v2 context",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "selectionVersion",
+    "effective",
+    "available",
+    "themeApiVersion",
+    "compatibility",
+    "design",
+    "menuLocations",
+    "templateParts",
+    "patterns",
+    "declaredTemplates",
+    "componentConstraints"
+  ],
+  "properties": {
+    "selectionVersion": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "effective": {
+      "$ref": "https://schemas.webpagex.dev/themes/release-identity/v1"
+    },
+    "available": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 128,
+      "items": {
+        "$ref": "https://schemas.webpagex.dev/themes/release-identity/v1"
+      }
+    },
+    "themeApiVersion": {
+      "const": "2"
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "platformContractVersion",
+        "publicProjectionSchema",
+        "bodyFormat",
+        "publicSiteBuildContract"
+      ],
+      "properties": {
+        "platformContractVersion": {
+          "const": "webpagex-theme-platform/v2"
+        },
+        "publicProjectionSchema": {
+          "const": "https://schemas.webpagex.dev/projections/static-site/content-page/v1"
+        },
+        "bodyFormat": {
+          "const": "webpagex.blocks.v1"
+        },
+        "publicSiteBuildContract": {
+          "const": "static-document/v1"
+        }
+      }
+    },
+    "design": {
+      "$ref": "#/$defs/design"
+    },
+    "menuLocations": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/menuLocation"
+      }
+    },
+    "templateParts": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "title",
+          "area"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          },
+          "title": {
+            "$ref": "#/$defs/localizedText"
+          },
+          "area": {
+            "enum": [
+              "header",
+              "footer",
+              "sidebar",
+              "uncategorized"
+            ]
+          }
+        }
+      }
+    },
+    "patterns": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "title",
+          "categories",
+          "inserter"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 160,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          },
+          "title": {
+            "$ref": "#/$defs/localizedText"
+          },
+          "description": {
+            "$ref": "#/$defs/localizedText"
+          },
+          "categories": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+            }
+          },
+          "postTypes": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "https://schemas.webpagex.dev/common/post-type-key/v1"
+            }
+          },
+          "blockTypes": {
+            "type": "array",
+            "maxItems": 9,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "core/paragraph",
+                "core/heading",
+                "core/list",
+                "core/quote",
+                "core/code",
+                "core/image",
+                "core/table",
+                "core/separator",
+                "core/group"
+              ]
+            }
+          },
+          "inserter": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "declaredTemplates": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "title",
+          "postTypes"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "https://schemas.webpagex.dev/themes/route-context/v1#/$defs/logicalTemplateKey"
+          },
+          "title": {
+            "$ref": "#/$defs/localizedText"
+          },
+          "description": {
+            "$ref": "#/$defs/localizedText"
+          },
+          "postTypes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "https://schemas.webpagex.dev/common/post-type-key/v1"
+            }
+          }
+        }
+      }
+    },
+    "componentConstraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maxBytes",
+        "maxPartDepth",
+        "maxParts"
+      ],
+      "properties": {
+        "maxBytes": {
+          "const": 1048576
+        },
+        "maxPartDepth": {
+          "const": 8
+        },
+        "maxParts": {
+          "const": 256
+        }
+      }
+    }
+  },
+  "$defs": {
+    "localizedText": {
+      "type": "object",
+      "minProperties": 1,
+      "required": [
+        "default"
+      ],
+      "propertyNames": {
+        "pattern": "^(default|[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)$"
+      },
+      "properties": {
+        "default": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 512
+      }
+    },
+    "menuLocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "title"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "title": {
+          "$ref": "#/$defs/localizedText"
+        }
+      }
+    },
+    "designTree": {
+      "type": "object",
+      "description": "A Theme settings or styles tree as admitted by release admission (ADR-0047 \u00a73, \u00a74)."
+    },
+    "staleEntry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "slug"
+          ],
+          "properties": {
+            "kind": {
+              "const": "styleVariation"
+            },
+            "slug": {
+              "type": "string",
+              "maxLength": 160
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "category",
+            "slug"
+          ],
+          "properties": {
+            "kind": {
+              "const": "preset"
+            },
+            "category": {
+              "enum": [
+                "color",
+                "gradient",
+                "fontFamily",
+                "fontSize",
+                "spacing"
+              ]
+            },
+            "slug": {
+              "type": "string",
+              "maxLength": 160
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "const": "style"
+            },
+            "path": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 5,
+              "items": {
+                "type": "string",
+                "maxLength": 160
+              }
+            }
+          }
+        }
+      ]
+    },
+    "design": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "settings",
+        "styles",
+        "styleVariations",
+        "resolved",
+        "customization",
+        "staleEntries"
+      ],
+      "properties": {
+        "settings": {
+          "$ref": "#/$defs/designTree"
+        },
+        "styles": {
+          "$ref": "#/$defs/designTree"
+        },
+        "styleVariations": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "required": [
+              "slug",
+              "title"
+            ],
+            "properties": {
+              "slug": {
+                "type": "string",
+                "maxLength": 160,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "title": {
+                "$ref": "#/$defs/localizedText"
+              },
+              "settings": {
+                "$ref": "#/$defs/designTree"
+              },
+              "styles": {
+                "$ref": "#/$defs/designTree"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "resolved": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "variation",
+            "settings",
+            "styles",
+            "customization"
+          ],
+          "properties": {
+            "variation": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "maxLength": 160
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "settings": {
+              "$ref": "#/$defs/designTree"
+            },
+            "styles": {
+              "$ref": "#/$defs/designTree"
+            },
+            "customization": {
+              "$ref": "https://schemas.webpagex.dev/resources/theme-customization/v1#/$defs/document"
+            }
+          }
+        },
+        "customization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "document"
+          ],
+          "properties": {
+            "version": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "document": {
+              "$ref": "https://schemas.webpagex.dev/resources/theme-customization/v1#/$defs/document"
+            }
+          }
+        },
+        "staleEntries": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "$ref": "#/$defs/staleEntry"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.webpagex.dev/themes/work-status/v1",
+  "title": "Private Theme work status",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workId",
+        "release",
+        "state",
+        "receipt",
+        "code"
+      ],
+      "properties": {
+        "workId": {
+          "$ref": "https://schemas.webpagex.dev/common/uuid-v7/v1"
+        },
+        "release": {
+          "$ref": "https://schemas.webpagex.dev/themes/release-identity/v1"
+        },
+        "state": {
+          "enum": [
+            "pending"
+          ]
+        },
+        "receipt": {
+          "type": "null"
+        },
+        "code": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workId",
+        "release",
+        "state",
+        "receipt",
+        "code"
+      ],
+      "properties": {
+        "workId": {
+          "$ref": "https://schemas.webpagex.dev/common/uuid-v7/v1"
+        },
+        "release": {
+          "$ref": "https://schemas.webpagex.dev/themes/release-identity/v1"
+        },
+        "state": {
+          "enum": [
+            "prepared",
+            "applied"
+          ]
+        },
+        "receipt": {
+          "$ref": "https://schemas.webpagex.dev/themes/build-receipt/v1"
+        },
+        "code": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workId",
+        "release",
+        "state",
+        "receipt",
+        "code"
+      ],
+      "properties": {
+        "workId": {
+          "$ref": "https://schemas.webpagex.dev/common/uuid-v7/v1"
+        },
+        "release": {
+          "$ref": "https://schemas.webpagex.dev/themes/release-identity/v1"
+        },
+        "state": {
+          "enum": [
+            "refused"
+          ]
+        },
+        "receipt": {
+          "type": "null"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[a-z][a-z0-9_]*$"
+        }
+      }
+    }
+  ]
+}

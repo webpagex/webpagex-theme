@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.webpagex.dev/themes/build-receipt/v1",
+  "title": "Verified Theme build receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "release",
+    "scope",
+    "expectedSelectionVersion",
+    "publicInputDigest",
+    "outputDigest",
+    "receiptDigest"
+  ],
+  "properties": {
+    "release": {
+      "$ref": "https://schemas.webpagex.dev/themes/release-identity/v1"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "siteId",
+        "channelId",
+        "targetId"
+      ],
+      "properties": {
+        "siteId": {
+          "$ref": "https://schemas.webpagex.dev/common/uuid-v7/v1"
+        },
+        "channelId": {
+          "$ref": "https://schemas.webpagex.dev/common/projection-channel-id/v1"
+        },
+        "targetId": {
+          "const": "public"
+        }
+      }
+    },
+    "expectedSelectionVersion": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "publicInputDigest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "algorithm",
+        "digest"
+      ],
+      "properties": {
+        "profile": {
+          "const": "wpx.theme-public-input.v1"
+        },
+        "algorithm": {
+          "const": "sha-256"
+        },
+        "digest": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 43,
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        }
+      }
+    },
+    "outputDigest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "algorithm",
+        "digest"
+      ],
+      "properties": {
+        "profile": {
+          "const": "wpx.theme-output.v2"
+        },
+        "algorithm": {
+          "const": "sha-256"
+        },
+        "digest": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 43,
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        }
+      }
+    },
+    "receiptDigest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "algorithm",
+        "digest"
+      ],
+      "properties": {
+        "profile": {
+          "const": "wpx.theme-build-receipt.v2"
+        },
+        "algorithm": {
+          "const": "sha-256"
+        },
+        "digest": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 43,
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.webpagex.dev/themes/route-context/v1",
+  "title": "Theme public route context",
+  "description": "Closed, Core-authored routing facts for the WordPress classic 6.8 resolver. This is input data only: it neither authorizes a route nor permits Theme execution.",
+  "oneOf": [
+    { "$ref": "#/$defs/frontPage" },
+    { "$ref": "#/$defs/noPayload" },
+    { "$ref": "#/$defs/single" },
+    { "$ref": "#/$defs/page" },
+    { "$ref": "#/$defs/postTypeArchive" },
+    { "$ref": "#/$defs/taxonomy" },
+    { "$ref": "#/$defs/categoryOrTag" },
+    { "$ref": "#/$defs/author" },
+    { "$ref": "#/$defs/attachment" },
+    { "$ref": "#/$defs/embed" }
+  ],
+  "$defs": {
+    "segment": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^(?!\\.?$)[^\\s.%\\\\/\\u0000-\\u001f\\u007f:?#<>\"'`]+$" },
+    "slug": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^(?:[\\p{L}\\p{N}_-]|%[0-9a-fA-F]{2})+$" },
+    "logicalTemplateKey": { "type": "string", "minLength": 1, "maxLength": 240, "pattern": "^[^\\s.%\\\\/\\u0000-\\u001f\\u007f:?#<>\"'`]{1,200}(?:/[^\\s.%\\\\/\\u0000-\\u001f\\u007f:?#<>\"'`]{1,200})*$" },
+    "templateAssignment": { "anyOf": [{ "type": "string", "const": "" }, { "$ref": "#/$defs/logicalTemplateKey" }] },
+    "singularContent": {
+      "type": "object", "additionalProperties": false, "required": ["postType", "slug", "id"],
+      "properties": {
+        "postType": { "$ref": "https://schemas.webpagex.dev/common/post-type-key/v1" },
+        "slug": { "$ref": "#/$defs/slug" },
+        "id": { "$ref": "#/$defs/segment" },
+        "templateKey": { "$ref": "#/$defs/logicalTemplateKey" }
+      }
+    },
+    "pageContent": {
+      "type": "object", "additionalProperties": false, "required": ["postType", "slug", "id"],
+      "properties": {
+        "postType": { "$ref": "https://schemas.webpagex.dev/common/post-type-key/v1", "const": "page" },
+        "slug": { "$ref": "#/$defs/slug" },
+        "id": { "$ref": "#/$defs/segment" },
+        "templateKey": { "$ref": "#/$defs/logicalTemplateKey" },
+        "pageSlugPath": {
+          "description": "Bounded hierarchical path. Null preserves the ID and generic candidates for a deeper public Page.",
+          "type": ["array", "null"], "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/slug" }
+        }
+      }
+    },
+    "frontPage": {
+      "type": "object", "additionalProperties": false, "required": ["kind"],
+      "properties": { "kind": { "const": "front-page" }, "page": { "$ref": "#/$defs/pageContent" } }
+    },
+    "noPayload": {
+      "type": "object", "additionalProperties": false, "required": ["kind"],
+      "properties": { "kind": { "enum": ["home", "search", "date", "archive", "index", "404", "410", "redirect"] } }
+    },
+    "single": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "content"],
+      "properties": { "kind": { "const": "single" }, "content": { "$ref": "#/$defs/singularContent" } }
+    },
+    "page": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "content"],
+      "properties": { "kind": { "enum": ["page", "privacy-policy"] }, "content": { "$ref": "#/$defs/pageContent" } }
+    },
+    "postTypeArchive": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "postType"],
+      "properties": { "kind": { "const": "post-type-archive" }, "postType": { "$ref": "https://schemas.webpagex.dev/common/post-type-key/v1" } }
+    },
+    "taxonomy": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "taxonomy", "slug"],
+      "properties": { "kind": { "const": "taxonomy" }, "taxonomy": { "$ref": "#/$defs/segment" }, "slug": { "$ref": "#/$defs/slug" } }
+    },
+    "categoryOrTag": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "slug", "id"],
+      "properties": { "kind": { "enum": ["category", "tag"] }, "slug": { "$ref": "#/$defs/slug" }, "id": { "$ref": "#/$defs/segment" } }
+    },
+    "author": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "nicename"],
+      "properties": { "kind": { "const": "author" }, "nicename": { "$ref": "#/$defs/segment" }, "id": { "$ref": "#/$defs/segment" } }
+    },
+    "attachment": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "mimeType", "content"],
+      "properties": { "kind": { "const": "attachment" }, "mimeType": { "type": "string", "minLength": 1, "maxLength": 401, "pattern": "^[^/]+(?:/[^/]+)?$" }, "content": { "$ref": "#/$defs/singularContent" } }
+    },
+    "embed": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "format", "content"],
+      "properties": { "kind": { "const": "embed" }, "format": { "$ref": "#/$defs/segment" }, "content": { "$ref": "#/$defs/singularContent" } }
+    }
+  }
+}
