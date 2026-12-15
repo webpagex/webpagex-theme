@@ -256,19 +256,76 @@ function isSafeAssetPath(value) {
   );
 }
 
+/**
+ * True when the `(` at `index` follows `url` and its first non-space character
+ * is not a quote, whatever comes before `url`: the content then has to be safe
+ * whether the browser reads a url token or an ordinary `(` block.
+ */
+function unquotedUrlStart(value, index) {
+  if (index < 3 || value.slice(index - 3, index).toLowerCase() !== "url") return false;
+  const first = /^ *(.?)/.exec(value.slice(index + 1))[1];
+  return first !== "\"" && first !== "'";
+}
+
+/** Index of the `)` that ends an unquoted url, or -1 when the browser would read a bad url. */
+function unquotedUrlEnd(value, from) {
+  let index = from;
+  while (value[index] === " ") index += 1;
+  for (; index < value.length; index += 1) {
+    const character = value[index];
+    if (character === ")") return index;
+    if (character === " ") {
+      while (value[index + 1] === " ") index += 1;
+      return value[index + 1] === ")" ? index + 1 : -1;
+    }
+    if (character === "\"" || character === "'" || character === "(" || character === "[" || character === "]" || character === "\\") return -1;
+  }
+  return -1;
+}
+
+/**
+ * Matches WebpageX core's `isThemeCssValue` declaration-value check:
+ * no `;`, braces, `!` or `@`, no comments (`/*`, `*\/`), no `<` or `>`,
+ * no C0/DEL/C1 control characters, quotes closed, `(` and `[` balanced,
+ * backslash escape allowed only inside a closed quoted string, and
+ * unquoted `url(` holding no quote, `(`, `[`, `]`, backslash or inner space.
+ */
+export function isThemeCssValue(value, max = 2048) {
+  if (!isSafeText(value, max) || value.length === 0) return false;
+  if (/[;{}<>!@\u0000-\u001f\u007f-\u009f]/.test(value) || value.includes("/*") || value.includes("*/")) return false;
+  const closers = [];
+  let quote = null;
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index];
+    if (quote !== null) {
+      if (character === "\\") {
+        if (index + 1 >= value.length) return false;
+        index += 1;
+      } else if (character === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (character === "\\") return false;
+    if (character === "\"" || character === "'") quote = character;
+    else if (character === "[") closers.push("]");
+    else if (character === "(") {
+      if (!unquotedUrlStart(value, index)) closers.push(")");
+      else {
+        const close = unquotedUrlEnd(value, index + 1);
+        if (close < 0) return false;
+        index = close;
+      }
+    } else if (character === ")" || character === "]") {
+      if (closers.pop() !== character) return false;
+    }
+  }
+  return quote === null && closers.length === 0;
+}
+
 function isSafeCssScalar(value, max = 2048) {
-  return (
-    isSafeText(value, max)
-    && value.length > 0
-    && !value.includes(";")
-    && !value.includes("{")
-    && !value.includes("}")
-    && !value.includes("\\")
-    && !value.includes("\r")
-    && !value.includes("\n")
-    && !value.includes("\f")
-    && !/<\/style/i.test(value)
-  );
+  // Retain the standalone validator's zero-backslash-escape invariant on top of `isThemeCssValue`.
+  return isThemeCssValue(value, max) && !value.includes("\\");
 }
 
 function sha256Base64Url(bytes) {
@@ -1031,7 +1088,7 @@ function validateCustomCssLeaves(value, depth = 0) {
   if (depth > MAX_JSON_DEPTH) return false;
   if (value === null || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value === "string") return !hasCssInjectionInScalar(value);
+  if (typeof value === "string") return value === "" || !hasCssInjectionInScalar(value, 8192);
   if (Array.isArray(value)) return value.every(item => validateCustomCssLeaves(item, depth + 1));
   if (isPlainRecord(value, { allowConstructorKey: true })) {
     return Object.entries(value).every(([, v]) => validateCustomCssLeaves(v, depth + 1));

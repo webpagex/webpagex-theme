@@ -11,6 +11,7 @@ import { THEME_STYLE_CSS_PROPERTIES } from "../src/contract/constants.mjs";
 
 import { defaultTheme } from "../src/themes/default/theme.ts";
 import {
+  isThemeCssValue,
   renderThemePresetCss,
   runValidateThemeCli,
   themeSourceDigest,
@@ -941,4 +942,205 @@ test("wpx-validate-theme isolates untrusted theme execution under Node --permiss
     execFileAsync(VALIDATOR_PATH, ["--theme", path.join(oomDir, "theme.ts"), "--json"], { cwd: dir, timeout: 20_000 }),
     err => err.code === 1 && JSON.parse(err.stdout).errors[0].code === "theme_load_failed",
   );
+});
+
+test("isThemeCssValue matches core #269 tokenizer rules across breakouts and legitimate CSS values", () => {
+  const breakouts = [
+    "red;} body{display:none",
+    "1rem}",
+    "{",
+    "a\\62 c",
+    "x /* y",
+    "y */",
+    "red !important",
+    "@import url(x)",
+    "</style><script>alert(1)</script>",
+    "<",
+    ">",
+    "a\nb",
+    "a\u0000b",
+    "a\u0085b",
+    "\"Open Sans",
+    "'unterminated",
+    "var(--x",
+    "(",
+    "[a",
+    "a)",
+    "a]",
+    "calc(1px + 2px",
+    "(a]",
+    "url(a\"b)c\"",
+    "URL(x'y)z'",
+    "url(a(b)",
+    "url(a b)",
+    "url(a",
+    "\"a\\",
+    "\\5FAE",
+    "#url([)",
+    "#URL(])",
+    "\u00a0url(a\"b)c\")",
+    "1url(a\"b)\")",
+    "-url(a\"b\")",
+    "",
+  ];
+  for (const bad of breakouts) {
+    assert.equal(isThemeCssValue(bad), false, `expected reject: ${JSON.stringify(bad)}`);
+  }
+
+  for (const good of [
+    "\"\\5FAE\\8F6F\\96C5\\9ED1\", sans-serif",
+    "url(images/bg.png)",
+    "url( images/bg.png )",
+    "URL(\"a b.png\")",
+    "image-set(url(a.png) 1x, url(\"b.png\") 2x)",
+    "calc((1px + 2px) * 2)",
+    "attr(data-x [string])",
+    "'O\\'Brien Sans'",
+    "\"it's\"",
+    "rgb(0 0 0 / 50%)",
+    "var(--a, var(--b))",
+  ]) {
+    assert.equal(isThemeCssValue(good), true, `expected accept: ${JSON.stringify(good)}`);
+  }
+});
+
+test("validateThemeDefinition refuses CSS breakout payloads across all settings and style sinks while preserving zero-escape CSP", () => {
+  const breakouts = [
+    "red;} body{display:none",
+    "1rem}",
+    "{",
+    "a\\62 c",
+    "x /* y",
+    "y */",
+    "red !important",
+    "@import url(x)",
+    "</style><script>alert(1)</script>",
+    "<",
+    ">",
+    "a\nb",
+    "a\u0000b",
+    "a\u0085b",
+    "\"Open Sans",
+    "'unterminated",
+    "var(--x",
+    "(",
+    "[a",
+    "a)",
+    "a]",
+    "calc(1px + 2px",
+    "(a]",
+    "url(a\"b)c\"",
+    "URL(x'y)z'",
+    "url(a(b)",
+    "url(a b)",
+    "url(a",
+    "\"a\\",
+    "\\5FAE",
+    "#url([)",
+    "#URL(])",
+    "\u00a0url(a\"b)c\")",
+    "1url(a\"b)\")",
+    "-url(a\"b\")",
+    "",
+    "'O\\'Brien Sans'",
+    "url(\"https\\3a//evil.example\")",
+  ];
+
+  const applySettingsSinks = value => [
+    ["theme_settings_invalid", "settings.custom", tDef => { tDef.settings.custom.shape = value; }],
+    ["theme_settings_invalid", "settings.custom.nested", tDef => { tDef.settings.custom.nested = { deep: value }; }],
+    ["theme_settings_invalid", "settings.color.palette", tDef => { tDef.settings.color.palette[0].color = value; }],
+    ["theme_settings_invalid", "settings.color.gradients", tDef => { tDef.settings.color.gradients = [{ slug: "bad", name: { default: "Bad" }, gradient: value }]; }],
+    ["theme_settings_invalid", "settings.typography.fontFamilies", tDef => { tDef.settings.typography.fontFamilies[0].fontFamily = value; }],
+    ["theme_settings_invalid", "fontFace.fontFamily", tDef => {
+      tDef.settings.typography.fontFamilies[0].fontFace = [{ fontFamily: value, fontWeight: "400", fontStyle: "normal", src: ["fonts/bad.woff2"] }];
+      tDef.assets["fonts/bad.woff2"] = new Uint8Array([1, 2, 3]);
+    }],
+    ["theme_settings_invalid", "fontFace.fontWeight", tDef => {
+      tDef.settings.typography.fontFamilies[0].fontFace = [{ fontFamily: "Sans", fontWeight: value, fontStyle: "normal", src: ["fonts/bad.woff2"] }];
+      tDef.assets["fonts/bad.woff2"] = new Uint8Array([1, 2, 3]);
+    }],
+    ["theme_settings_invalid", "fontFace.fontStyle", tDef => {
+      tDef.settings.typography.fontFamilies[0].fontFace = [{ fontFamily: "Sans", fontWeight: "400", fontStyle: value, src: ["fonts/bad.woff2"] }];
+      tDef.assets["fonts/bad.woff2"] = new Uint8Array([1, 2, 3]);
+    }],
+    ["theme_settings_invalid", "fontSizes.size", tDef => { tDef.settings.typography.fontSizes[0].size = value; }],
+    ["theme_settings_invalid", "fontSizes.fluid.min", tDef => {
+      tDef.settings.typography.fontSizes[0].fluid = { min: value, max: "2rem" };
+    }],
+    ["theme_settings_invalid", "fontSizes.fluid.max", tDef => {
+      tDef.settings.typography.fontSizes[0].fluid = { min: "1rem", max: value };
+    }],
+    ["theme_settings_invalid", "settings.blocks.color.palette", tDef => {
+      tDef.settings.blocks = { "core/group": { color: { palette: [{ slug: "blk", name: { default: "Blk" }, color: value }] } } };
+    }],
+    ["theme_settings_invalid", "settings.blocks.layout.contentSize", tDef => {
+      tDef.settings.blocks = { "core/group": { layout: { contentSize: value } } };
+    }],
+    ["theme_settings_invalid", "settings.spacing.spacingSizes", tDef => { tDef.settings.spacing.spacingSizes[0].size = value; }],
+    ["theme_settings_invalid", "settings.layout.contentSize", tDef => { tDef.settings.layout.contentSize = value; }],
+    ["theme_settings_invalid", "settings.layout.wideSize", tDef => { tDef.settings.layout.wideSize = value; }],
+    ["theme_settings_invalid", "settings.shadow.presets", tDef => {
+      tDef.settings.shadow = { presets: [{ slug: "bad", name: { default: "Bad" }, shadow: value }] };
+    }],
+    ["theme_styles_invalid", "styles.root.color.text", tDef => { tDef.styles.root.color.text = value; }],
+    ["theme_styles_invalid", "styles.root.color.background", tDef => { tDef.styles.root.color.background = value; }],
+    ["theme_styles_invalid", "styles.elements.link", tDef => {
+      tDef.styles.elements = { ...tDef.styles.elements, link: { color: { text: value } } };
+    }],
+    ["theme_styles_invalid", "styles.elements.link:hover", tDef => {
+      tDef.styles.elements = { ...tDef.styles.elements, link: { color: { text: "#111" }, ":hover": { color: { text: value } } } };
+    }],
+    ["theme_styles_invalid", "styles.blocks", tDef => {
+      tDef.styles.blocks = { "core/group": { color: { text: value } } };
+    }],
+    ["theme_styles_invalid", "styles.blocks.variations", tDef => {
+      tDef.styles.blocks = { "core/group": { variations: { soft: { color: { text: value } } } } };
+    }],
+    ["theme_style_variation_invalid", "styleVariations.settings.custom", tDef => {
+      tDef.styleVariations[0].settings = { custom: { evil: value } };
+    }],
+    ["theme_style_variation_invalid", "styleVariations.styles.root", tDef => {
+      tDef.styleVariations[0].styles = { root: { color: { text: value } } };
+    }],
+  ];
+
+  for (const value of breakouts) {
+    for (const [expectedCode, label, mutator] of applySettingsSinks(value)) {
+      if (value === "" && (label === "settings.custom" || label === "settings.custom.nested" || label === "styleVariations.settings.custom")) {
+        continue;
+      }
+      const mutated = cloneTheme(mutator);
+      const res = validateThemeDefinition(mutated);
+      assert.equal(res.ok, false, `${label}: ${JSON.stringify(value)}`);
+      assert.ok(
+        res.errors.some(err => err.code === expectedCode),
+        `${label} expected ${expectedCode} for ${JSON.stringify(value)}, got ${JSON.stringify(res.errors)}`,
+      );
+    }
+  }
+
+  // settings.custom allows empty string leaf matching core `customCss`.
+  const emptyCustom = cloneTheme(tDef => {
+    tDef.settings.custom.empty = "";
+  });
+  assert.equal(validateThemeDefinition(emptyCustom).ok, true);
+
+  // fontSizes with fluid: false still validate slug, name, and size.
+  for (const mutator of [
+    tDef => { tDef.settings.typography.fontSizes[0] = { slug: "md", name: 5, size: "1rem", fluid: false }; },
+    tDef => { tDef.settings.typography.fontSizes[0] = { slug: "md", name: { default: "Medium" }, size: "1rem;}", fluid: false }; },
+  ]) {
+    const res = validateThemeDefinition(cloneTheme(mutator));
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some(err => err.code === "theme_settings_invalid"));
+  }
+  const fluidFalseValid = cloneTheme(tDef => {
+    tDef.settings.typography.fontSizes[0] = {
+      ...tDef.settings.typography.fontSizes[0],
+      size: "1rem",
+      fluid: false,
+    };
+  });
+  assert.equal(validateThemeDefinition(fluidFalseValid).ok, true);
 });
