@@ -3,7 +3,7 @@
   "pcv": "1.0.0",
   "themeApiVersion": "2",
   "upstreamRepo": "webpagex/webpagex",
-  "upstreamCommit": "bbf46a381e6a26273006714f9430e0eb9dc211f3",
+  "upstreamCommit": "3cc5fe9dc9566fd9f238beb9f4129fbe18ab50a2",
   "files": {
     "common/v1/post-type-key.schema.json": {
       "upstreamPath": "schemas/common/v1/post-type-key.schema.json",
