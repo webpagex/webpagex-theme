@@ -230,6 +230,17 @@ export function verifyContractsLock({
   if (!actualBlocks || JSON.stringify(actualBlocks) !== JSON.stringify(schemaBlocks)) {
     throw new Error("contracts_block_types_drift");
   }
+  const effectiveContextSchema = JSON.parse(
+    readRegularUtf8(path.join(contractsDir, "themes/v1/effective-context.schema.json"), "effective_context_schema_unreadable").toString("utf8"),
+  );
+  const patternBlockTypes = effectiveContextSchema?.properties?.patterns?.items?.properties?.blockTypes;
+  if (
+    !patternBlockTypes
+    || patternBlockTypes.maxItems !== actualBlocks.length
+    || JSON.stringify(actualBlocks) !== JSON.stringify(patternBlockTypes.items?.enum)
+  ) {
+    throw new Error("contracts_effective_context_block_types_drift");
+  }
 
   const constantsDts = readRegularUtf8(path.join(contractDir, "constants.d.mts"), "contract_constants_dts_unreadable").toString("utf8");
   const requiredContractConstants = [

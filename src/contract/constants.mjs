@@ -22,6 +22,12 @@ export const THEME_BLOCK_TYPES = Object.freeze([
   "core/table",
   "core/separator",
   "core/group",
+  "core/hero",
+  "core/cta",
+  "core/columns",
+  "core/card-grid",
+  "core/callout",
+  "core/embed",
 ]);
 
 export const THEME_ELEMENT_NAMES = Object.freeze([
