@@ -52,7 +52,7 @@ test("defaultTheme passes validateThemeDefinition with deterministic sourceDiges
   assert.equal(res1.ok, true, JSON.stringify(res1));
   assert.equal(res2.ok, true);
   assert.equal(res1.summary.themeId, "default");
-  assert.equal(res1.summary.version, "3.1.0");
+  assert.equal(res1.summary.version, "3.1.1");
   assert.equal(res1.summary.themeApiVersion, "2");
   assert.match(res1.summary.sourceDigest, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(res1.summary.sourceDigest, res2.summary.sourceDigest);

@@ -4,11 +4,21 @@
 const KNOWN_BLOCK_TYPES = new Set([
   "core/paragraph", "core/heading", "core/list", "core/quote",
   "core/code", "core/image", "core/table", "core/separator", "core/group",
+  "core/hero", "core/cta", "core/columns", "core/card-grid",
+  "core/callout", "core/embed",
 ]);
+const CALLOUT_CHILD_BLOCK_TYPES = new Set([
+  "core/paragraph", "core/list", "core/quote", "core/code", "core/image",
+]);
+const HERO_LAYOUTS = new Set(["centered", "split", "banner"]);
+const CTA_EMPHASIS = new Set(["subtle", "standard", "strong"]);
+const CALLOUT_TONES = new Set(["info", "tip", "warning", "highlight"]);
+const ACTION_VARIANTS = new Set(["primary", "secondary"]);
 const KNOWN_INLINE_TYPES = new Set(["text", "link", "hard-break"]);
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const SAFE_URI_RE = /^(?=[\x21-\x7e]+$)(?!http:\/\/[^/?#]*:80\/)(?!https:\/\/[^/?#]*:443\/)(?!https?:\/\/[^/?#]*@)(?!https?:\/\/[^/?#]*:0[0-9]+\/)https?:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[1-9][0-9]{0,4})?\/[^\s?#]*(?:\?[^\s#]+)?$/;
+const INTERNAL_PATH_RE = /^\/(?:[a-zA-Z0-9._~:@!$&'()*+,;=-]+(?:\/[a-zA-Z0-9._~:@!$&'()*+,;=-]*)*)?$/;
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const UUIDV7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LANGUAGE_RE = /^[a-z0-9]+(?:[-+.#][a-z0-9]+)*$/;
@@ -112,7 +122,60 @@ function validateListItem(item, depth) {
   return { ok: true };
 }
 
-export function validateContentBlock(block, depth = 0) {
+function validateDigestRef(digest) {
+  if (!isStrictPlainObject(digest)) return { ok: false, code: "schema_type" };
+  if (hasUnknownKeys(digest, new Set(["profile", "algorithm", "digest"]))) {
+    return { ok: false, code: "schema_unknown_property" };
+  }
+  if (!Object.hasOwn(digest, "profile") || !Object.hasOwn(digest, "algorithm") || !Object.hasOwn(digest, "digest")) {
+    return { ok: false, code: "schema_missing_required" };
+  }
+  if (digest.profile !== "wpx.media-bytes.v1") return { ok: false, code: "schema_const" };
+  if (digest.algorithm !== "sha-256") return { ok: false, code: "schema_const" };
+  if (typeof digest.digest !== "string" || !DIGEST_RE.test(digest.digest)) {
+    return { ok: false, code: "schema_format" };
+  }
+  return { ok: true };
+}
+
+function validateBlockMedia(media) {
+  if (!isStrictPlainObject(media)) return { ok: false, code: "schema_type" };
+  if (hasUnknownKeys(media, new Set(["mediaId", "mediaBytesDigest", "alt"]))) {
+    return { ok: false, code: "schema_unknown_property" };
+  }
+  if (!Object.hasOwn(media, "mediaId") || !Object.hasOwn(media, "mediaBytesDigest") || !Object.hasOwn(media, "alt")) {
+    return { ok: false, code: "schema_missing_required" };
+  }
+  if (typeof media.mediaId !== "string" || !UUIDV7_RE.test(media.mediaId)) return { ok: false, code: "schema_format" };
+  const dr = validateDigestRef(media.mediaBytesDigest);
+  if (!dr.ok) return dr;
+  if (typeof media.alt !== "string") return { ok: false, code: "schema_type" };
+  if (media.alt.length < 1 || media.alt.length > 500) return { ok: false, code: "schema_boundary" };
+  return { ok: true };
+}
+
+function validateActionButton(action) {
+  if (!isStrictPlainObject(action)) return { ok: false, code: "schema_type" };
+  if (hasUnknownKeys(action, new Set(["label", "variant", "href", "internalPath"]))) {
+    return { ok: false, code: "schema_unknown_property" };
+  }
+  if (!Object.hasOwn(action, "label")) return { ok: false, code: "schema_missing_required" };
+  if (typeof action.label !== "string") return { ok: false, code: "schema_type" };
+  if (action.label.length < 1 || action.label.length > 120) return { ok: false, code: "schema_boundary" };
+  if (Object.hasOwn(action, "variant") && (typeof action.variant !== "string" || !ACTION_VARIANTS.has(action.variant))) {
+    return { ok: false, code: "schema_enum" };
+  }
+  const hasHref = Object.hasOwn(action, "href");
+  const hasInternal = Object.hasOwn(action, "internalPath");
+  if (hasHref === hasInternal) return { ok: false, code: "schema_one_of" };
+  if (hasHref) return validateSafeUri(action.href);
+  if (typeof action.internalPath !== "string") return { ok: false, code: "schema_type" };
+  if (action.internalPath.length < 1 || action.internalPath.length > 2048) return { ok: false, code: "schema_boundary" };
+  if (!INTERNAL_PATH_RE.test(action.internalPath)) return { ok: false, code: "schema_format" };
+  return { ok: true };
+}
+
+export function validateContentBlock(block, depth = 0, inColumns = false) {
   if (depth > MAX_BLOCK_DEPTH) return { ok: false, code: "schema_boundary" };
   if (!isStrictPlainObject(block)) return { ok: false, code: "schema_type" };
   if (typeof block.type !== "string") return { ok: false, code: "schema_type" };
@@ -184,18 +247,8 @@ export function validateContentBlock(block, depth = 0) {
         return { ok: false, code: "schema_missing_required" };
       }
       if (typeof content.mediaId !== "string" || !UUIDV7_RE.test(content.mediaId)) return { ok: false, code: "schema_format" };
-      const digest = content.mediaBytesDigest;
-      if (
-        !isStrictPlainObject(digest)
-        || hasUnknownKeys(digest, new Set(["profile", "algorithm", "digest"]))
-        || !Object.hasOwn(digest, "profile") || !Object.hasOwn(digest, "algorithm") || !Object.hasOwn(digest, "digest")
-        || digest.profile !== "wpx.media-bytes.v1"
-        || digest.algorithm !== "sha-256"
-        || typeof digest.digest !== "string"
-        || !DIGEST_RE.test(digest.digest)
-      ) {
-        return { ok: false, code: "schema_format" };
-      }
+      const dr = validateDigestRef(content.mediaBytesDigest);
+      if (!dr.ok) return dr;
       if (typeof content.alt !== "string") return { ok: false, code: "schema_type" };
       if (content.alt.length < 1 || content.alt.length > 500) return { ok: false, code: "schema_boundary" };
       if (Object.hasOwn(content, "caption")) {
@@ -241,8 +294,156 @@ export function validateContentBlock(block, depth = 0) {
       if (!isStrictArray(content.children)) return { ok: false, code: "schema_type" };
       if (content.children.length > 64) return { ok: false, code: "schema_boundary" };
       for (const child of content.children) {
-        const cr = validateContentBlock(child, depth + 1);
+        const cr = validateContentBlock(child, depth + 1, inColumns);
         if (!cr.ok) return cr;
+      }
+      return { ok: true };
+    }
+    case "core/hero": {
+      if (hasUnknownKeys(content, new Set(["type", "version", "headline", "subtitle", "layout", "media", "actions"]))) {
+        return { ok: false, code: "schema_unknown_property" };
+      }
+      if (!Object.hasOwn(content, "headline") || !Object.hasOwn(content, "layout")) {
+        return { ok: false, code: "schema_missing_required" };
+      }
+      if (typeof content.headline !== "string") return { ok: false, code: "schema_type" };
+      if (content.headline.length < 1 || content.headline.length > 200) return { ok: false, code: "schema_boundary" };
+      if (Object.hasOwn(content, "subtitle")) {
+        if (typeof content.subtitle !== "string") return { ok: false, code: "schema_type" };
+        if (content.subtitle.length < 1 || content.subtitle.length > 500) return { ok: false, code: "schema_boundary" };
+      }
+      if (typeof content.layout !== "string" || !HERO_LAYOUTS.has(content.layout)) return { ok: false, code: "schema_enum" };
+      if (Object.hasOwn(content, "media")) {
+        const mr = validateBlockMedia(content.media);
+        if (!mr.ok) return mr;
+      }
+      if (Object.hasOwn(content, "actions")) {
+        if (!isStrictArray(content.actions)) return { ok: false, code: "schema_type" };
+        if (content.actions.length < 1 || content.actions.length > 2) return { ok: false, code: "schema_boundary" };
+        for (const action of content.actions) {
+          const ar = validateActionButton(action);
+          if (!ar.ok) return ar;
+        }
+      }
+      return { ok: true };
+    }
+    case "core/cta": {
+      if (hasUnknownKeys(content, new Set(["type", "version", "heading", "summary", "emphasis", "actions"]))) {
+        return { ok: false, code: "schema_unknown_property" };
+      }
+      if (!Object.hasOwn(content, "heading") || !Object.hasOwn(content, "emphasis") || !Object.hasOwn(content, "actions")) {
+        return { ok: false, code: "schema_missing_required" };
+      }
+      if (typeof content.heading !== "string") return { ok: false, code: "schema_type" };
+      if (content.heading.length < 1 || content.heading.length > 200) return { ok: false, code: "schema_boundary" };
+      if (Object.hasOwn(content, "summary")) {
+        if (typeof content.summary !== "string") return { ok: false, code: "schema_type" };
+        if (content.summary.length < 1 || content.summary.length > 500) return { ok: false, code: "schema_boundary" };
+      }
+      if (typeof content.emphasis !== "string" || !CTA_EMPHASIS.has(content.emphasis)) return { ok: false, code: "schema_enum" };
+      if (!isStrictArray(content.actions)) return { ok: false, code: "schema_type" };
+      if (content.actions.length < 1 || content.actions.length > 2) return { ok: false, code: "schema_boundary" };
+      for (const action of content.actions) {
+        const ar = validateActionButton(action);
+        if (!ar.ok) return ar;
+      }
+      return { ok: true };
+    }
+    case "core/columns": {
+      if (inColumns) return { ok: false, code: "schema_nested_columns" };
+      if (hasUnknownKeys(content, new Set(["type", "version", "columns"]))) return { ok: false, code: "schema_unknown_property" };
+      if (!Object.hasOwn(content, "columns")) return { ok: false, code: "schema_missing_required" };
+      if (!isStrictArray(content.columns)) return { ok: false, code: "schema_type" };
+      if (content.columns.length < 2 || content.columns.length > 4) return { ok: false, code: "schema_boundary" };
+      for (const column of content.columns) {
+        if (!isStrictPlainObject(column)) return { ok: false, code: "schema_type" };
+        if (hasUnknownKeys(column, new Set(["children"]))) return { ok: false, code: "schema_unknown_property" };
+        if (!Object.hasOwn(column, "children")) return { ok: false, code: "schema_missing_required" };
+        if (!isStrictArray(column.children)) return { ok: false, code: "schema_type" };
+        if (column.children.length > 32) return { ok: false, code: "schema_boundary" };
+        for (const child of column.children) {
+          const cr = validateContentBlock(child, depth + 1, true);
+          if (!cr.ok) return cr;
+        }
+      }
+      return { ok: true };
+    }
+    case "core/card-grid": {
+      if (hasUnknownKeys(content, new Set(["type", "version", "cards"]))) return { ok: false, code: "schema_unknown_property" };
+      if (!Object.hasOwn(content, "cards")) return { ok: false, code: "schema_missing_required" };
+      if (!isStrictArray(content.cards)) return { ok: false, code: "schema_type" };
+      if (content.cards.length < 2 || content.cards.length > 12) return { ok: false, code: "schema_boundary" };
+      const cardAllowed = new Set(["title", "summary", "media", "action"]);
+      for (const card of content.cards) {
+        if (!isStrictPlainObject(card)) return { ok: false, code: "schema_type" };
+        if (hasUnknownKeys(card, cardAllowed)) return { ok: false, code: "schema_unknown_property" };
+        if (!Object.hasOwn(card, "title")) return { ok: false, code: "schema_missing_required" };
+        if (typeof card.title !== "string") return { ok: false, code: "schema_type" };
+        if (card.title.length < 1 || card.title.length > 200) return { ok: false, code: "schema_boundary" };
+        if (Object.hasOwn(card, "summary")) {
+          if (typeof card.summary !== "string") return { ok: false, code: "schema_type" };
+          if (card.summary.length < 1 || card.summary.length > 500) return { ok: false, code: "schema_boundary" };
+        }
+        if (Object.hasOwn(card, "media")) {
+          const mr = validateBlockMedia(card.media);
+          if (!mr.ok) return mr;
+        }
+        if (Object.hasOwn(card, "action")) {
+          const ar = validateActionButton(card.action);
+          if (!ar.ok) return ar;
+        }
+      }
+      return { ok: true };
+    }
+    case "core/callout": {
+      if (hasUnknownKeys(content, new Set(["type", "version", "tone", "title", "content", "children"]))) {
+        return { ok: false, code: "schema_unknown_property" };
+      }
+      if (!Object.hasOwn(content, "tone") || !Object.hasOwn(content, "content")) {
+        return { ok: false, code: "schema_missing_required" };
+      }
+      if (typeof content.tone !== "string" || !CALLOUT_TONES.has(content.tone)) return { ok: false, code: "schema_enum" };
+      if (Object.hasOwn(content, "title")) {
+        if (typeof content.title !== "string") return { ok: false, code: "schema_type" };
+        if (content.title.length < 1 || content.title.length > 200) return { ok: false, code: "schema_boundary" };
+      }
+      const cr = validateInlineContent(content.content);
+      if (!cr.ok) return cr;
+      if (Object.hasOwn(content, "children")) {
+        if (!isStrictArray(content.children)) return { ok: false, code: "schema_type" };
+        if (content.children.length > 16) return { ok: false, code: "schema_boundary" };
+        for (const child of content.children) {
+          if (!isStrictPlainObject(child) || typeof child.type !== "string" || !CALLOUT_CHILD_BLOCK_TYPES.has(child.type)) {
+            return { ok: false, code: "schema_block_not_in_vocabulary" };
+          }
+          const childRes = validateContentBlock(child, depth + 1, inColumns);
+          if (!childRes.ok) return childRes;
+        }
+      }
+      return { ok: true };
+    }
+    case "core/embed": {
+      if (hasUnknownKeys(content, new Set(["type", "version", "href", "title", "summary", "providerName", "media"]))) {
+        return { ok: false, code: "schema_unknown_property" };
+      }
+      if (!Object.hasOwn(content, "href") || !Object.hasOwn(content, "title")) {
+        return { ok: false, code: "schema_missing_required" };
+      }
+      const hr = validateSafeUri(content.href);
+      if (!hr.ok) return hr;
+      if (typeof content.title !== "string") return { ok: false, code: "schema_type" };
+      if (content.title.length < 1 || content.title.length > 200) return { ok: false, code: "schema_boundary" };
+      if (Object.hasOwn(content, "summary")) {
+        if (typeof content.summary !== "string") return { ok: false, code: "schema_type" };
+        if (content.summary.length < 1 || content.summary.length > 500) return { ok: false, code: "schema_boundary" };
+      }
+      if (Object.hasOwn(content, "providerName")) {
+        if (typeof content.providerName !== "string") return { ok: false, code: "schema_type" };
+        if (content.providerName.length < 1 || content.providerName.length > 80) return { ok: false, code: "schema_boundary" };
+      }
+      if (Object.hasOwn(content, "media")) {
+        const mr = validateBlockMedia(content.media);
+        if (!mr.ok) return mr;
       }
       return { ok: true };
     }

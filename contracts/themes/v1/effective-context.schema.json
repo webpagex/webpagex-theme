@@ -146,7 +146,7 @@
           },
           "blockTypes": {
             "type": "array",
-            "maxItems": 9,
+            "maxItems": 15,
             "uniqueItems": true,
             "items": {
               "enum": [
@@ -158,7 +158,13 @@
                 "core/image",
                 "core/table",
                 "core/separator",
-                "core/group"
+                "core/group",
+                "core/hero",
+                "core/cta",
+                "core/columns",
+                "core/card-grid",
+                "core/callout",
+                "core/embed"
               ]
             }
           },

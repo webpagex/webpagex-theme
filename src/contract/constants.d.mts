@@ -17,6 +17,12 @@ export declare const THEME_BLOCK_TYPES: readonly [
   "core/table",
   "core/separator",
   "core/group",
+  "core/hero",
+  "core/cta",
+  "core/columns",
+  "core/card-grid",
+  "core/callout",
+  "core/embed",
 ];
 
 export declare const THEME_ELEMENT_NAMES: readonly [

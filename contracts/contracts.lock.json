@@ -3,7 +3,7 @@
   "pcv": "1.0.0",
   "themeApiVersion": "2",
   "upstreamRepo": "webpagex/webpagex",
-  "upstreamCommit": "dd138c95e19aaccca1127a751e0914a284d63481",
+  "upstreamCommit": "3cc5fe9dc9566fd9f238beb9f4129fbe18ab50a2",
   "files": {
     "common/v1/post-type-key.schema.json": {
       "upstreamPath": "schemas/common/v1/post-type-key.schema.json",
@@ -19,7 +19,7 @@
     },
     "resources/v1/theme-customization.schema.json": {
       "upstreamPath": "schemas/resources/v1/theme-customization.schema.json",
-      "sha256": "c293917c475c9da296e0fc342a9ebb38652b6a24d713e9be0c18c7b0fe41dc4e"
+      "sha256": "bcf0fe97511a9e95b4eecb4cd653b6d9141a016ddadbc27f47e9c3c52b3f15d2"
     },
     "themes/v1/build-receipt.schema.json": {
       "upstreamPath": "schemas/themes/v1/build-receipt.schema.json",
@@ -27,7 +27,7 @@
     },
     "themes/v1/effective-context.schema.json": {
       "upstreamPath": "schemas/themes/v1/effective-context.schema.json",
-      "sha256": "0c0a6bc1b32e3d2cb5835fa0b5a76776f3d3532e4cb2665c59aa053ad7f25476"
+      "sha256": "3c8f40490274a3a7822253d37422268ca9343dd1e808ed2544fb96cb3f97d872"
     },
     "themes/v1/preview-output.schema.json": {
       "upstreamPath": "schemas/themes/v1/preview-output.schema.json",
