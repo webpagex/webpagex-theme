@@ -3,7 +3,7 @@
   "pcv": "1.0.0",
   "themeApiVersion": "2",
   "upstreamRepo": "webpagex/webpagex",
-  "upstreamCommit": "3cc5fe9dc9566fd9f238beb9f4129fbe18ab50a2",
+  "upstreamCommit": "2c6907524b84736b953da9a1823ba9233422d660",
   "files": {
     "common/v1/post-type-key.schema.json": {
       "upstreamPath": "schemas/common/v1/post-type-key.schema.json",
@@ -11,7 +11,7 @@
     },
     "pcv.v1.json": {
       "upstreamPath": "schemas/pcv.v1.json",
-      "sha256": "089aeb8d4c1f5c150d8f384319a33fccf879ad01d04f7fea19662b896a4162e1"
+      "sha256": "43d0d20c2293e3735842ffe4a550b8260949a65169e47443b3421cc5373a0dde"
     },
     "projections/static-site/v1/content-page.schema.json": {
       "upstreamPath": "schemas/projections/static-site/v1/content-page.schema.json",
