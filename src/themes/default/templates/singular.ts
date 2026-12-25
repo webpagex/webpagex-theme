@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { h, isoDate, place, type Props } from "../markup.ts";
+import { h, place, shownDate, type Props } from "../markup.ts";
 import { termList } from "../parts/terms.ts";
 import { stringsFor } from "../strings.ts";
 import { frame, hero } from "./layout.ts";
@@ -36,7 +36,7 @@ function entry(props: Props, variant: string): ReactNode {
     h("article", { className: `entry entry--${variant}` },
       h("header", { className: "entry-header" },
         h("p", { className: "eyebrow entry-meta" },
-          h("time", { dateTime: view.publishedAt }, isoDate(view.publishedAt))),
+          h("time", { dateTime: view.publishedAt }, shownDate(view))),
         h("h1", { className: "entry-title" }, view.title),
         view.excerpt === null ? null : h("p", { className: "entry-lead" }, view.excerpt),
         termList(view.terms, "category", text.categories)),

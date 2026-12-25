@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { h, isoDate, type Props } from "../markup.ts";
+import { h, shownDate, type Props } from "../markup.ts";
 import { stringsFor } from "../strings.ts";
 
 /**
@@ -18,7 +18,7 @@ export function EntryList({ model }: Props): ReactNode {
         : h("div", { className: "entry-card__art", "aria-hidden": "true" },
             h("span", { className: "entry-card__sheet" }), h("span", { className: "entry-card__circle" })),
       h("span", { className: "tile-arrow", "aria-hidden": "true" }),
-      h("time", { className: "entry-card__date", dateTime: entry.publishedAt }, isoDate(entry.publishedAt)),
+      h("time", { className: "entry-card__date", dateTime: entry.publishedAt }, shownDate(entry)),
       h("div", { className: "entry-card__text" },
         h("h2", { className: "entry-card__title" }, h("a", { href: entry.path }, entry.title)),
         entry.excerpt === null ? null : h("p", { className: "entry-card__excerpt" }, " ", entry.excerpt)))));

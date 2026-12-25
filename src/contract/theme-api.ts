@@ -80,6 +80,8 @@ export interface ThemeFontFace {
   readonly fontWeight: string;
   readonly fontStyle: string;
   readonly src: readonly ThemeAssetPath[];
+  /** CSS Fonts 4 `<urange>` list, so a subset loads only for the glyphs a page uses. */
+  readonly unicodeRange?: string;
 }
 
 export interface ThemeFontFamilyPreset {
@@ -314,6 +316,8 @@ export interface ThemeEntry {
   readonly title: string;
   readonly path: string;
   readonly publishedAt: string;
+  /** The day of `publishedAt` in the Site's time zone and date format, ready to show. */
+  readonly publishedOn?: string;
   readonly excerpt: string | null;
   readonly author?: ThemeByline;
   readonly cover?: ThemeCover;
@@ -344,6 +348,8 @@ export interface ThemeSingularView {
   readonly title: string;
   readonly excerpt: string | null;
   readonly publishedAt: string;
+  /** The day of `publishedAt` in the Site's time zone and date format, ready to show. */
+  readonly publishedOn?: string;
   readonly terms: readonly ThemeTerm[];
   readonly contentDigest: string;
   readonly author?: ThemeByline;
