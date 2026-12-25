@@ -35,6 +35,7 @@
       "type": "array", "maxItems": 64,
       "items": { "$ref": "https://schemas.webpagex.dev/content/media-ref/v1" }
     },
+    "featuredImage": { "$ref": "https://schemas.webpagex.dev/digest-profiles/revision-public-content/v1#/properties/featuredImage" },
     "taxonomy": {
       "type": "object", "additionalProperties": false, "required": ["categories", "tags"],
       "properties": {

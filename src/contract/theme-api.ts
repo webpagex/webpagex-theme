@@ -358,6 +358,8 @@ export interface ThemeSingularView {
 export interface ThemeListView {
   readonly kind: "list";
   readonly heading: string;
+  /** A Category or Tag archive's description, as its newest entry was published with it; absent when blank. */
+  readonly description?: string;
   readonly archive: "category" | "tag" | "author" | "date" | null;
   readonly entries: readonly ThemeEntry[];
   readonly pagination: ThemePagination;
