@@ -645,7 +645,8 @@ function renderVariables(settings, releaseId = "theme", sourceDigest = "local") 
       const sources = validPaths
         .map(p => `url("/_theme/${encodeURIComponent(safeRelease)}/${encodeURIComponent(sourceDigest)}/${p.split("/").map(encodeURIComponent).join("/")}")`)
         .join(", ");
-      fontFaceRules.push(`@font-face { font-family: ${face.fontFamily}; font-weight: ${face.fontWeight}; font-style: ${face.fontStyle}; src: ${sources}; }`);
+      const range = typeof face.unicodeRange === "string" && isValidUnicodeRange(face.unicodeRange) ? ` unicode-range: ${face.unicodeRange};` : "";
+      fontFaceRules.push(`@font-face { font-family: ${face.fontFamily}; font-weight: ${face.fontWeight}; font-style: ${face.fontStyle}; font-display: swap; src: ${sources};${range} }`);
     }
   }
   return {
@@ -1114,14 +1115,28 @@ function validatePresetArray(arr, requiredKeys, optionalKeys, rowCheck) {
   return true;
 }
 
+/** A comma-separated list of CSS Fonts 4 `<urange>` values: U+26, U+0-7F, U+4?? . */
+function isValidUnicodeRange(value) {
+  return typeof value === "string" && value.length <= 2048 && value.split(",").every(part => {
+    const match = /^U\+(?:([0-9A-F]{1,6})(?:-([0-9A-F]{1,6}))?|(?=.{1,6}$)([0-9A-F]{0,5})(\?{1,6}))$/i.exec(part.trim());
+    if (!match) return false;
+    const [, first, last, prefix = "", wildcard = ""] = match;
+    const start = Number.parseInt(first ?? prefix + "0".repeat(wildcard.length), 16);
+    const end = Number.parseInt(first === undefined ? prefix + "F".repeat(wildcard.length) : last ?? first, 16);
+    return start <= end && end <= 0x10FFFF;
+  });
+}
+
 function validateFontFaces(value) {
   if (!isStrictArray(value) || value.length > 32) return false;
   for (const face of value) {
-    if (!closedRecord(face, ["fontFamily", "fontWeight", "fontStyle", "src"])) return false;
+    if (!isPlainRecord(face)) return false;
+    if (!closedRecord(face, ["fontFamily", "fontWeight", "fontStyle", "src"], ["unicodeRange"])) return false;
     if (
       hasCssInjectionInScalar(face.fontFamily, 512)
       || hasCssInjectionInScalar(face.fontWeight, 64)
       || hasCssInjectionInScalar(face.fontStyle, 64)
+      || (face.unicodeRange !== undefined && !isValidUnicodeRange(face.unicodeRange))
       || !isStrictArray(face.src)
       || face.src.length === 0
       || face.src.length > 16

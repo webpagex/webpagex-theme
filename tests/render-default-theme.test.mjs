@@ -244,3 +244,62 @@ test("WCAG contrast requirements hold across Default Theme light/inverse surface
     }
   }
 });
+
+test("defaultTheme renders publishedOn when supplied while preserving dateTime and UTC fallback", () => {
+  const publishedAt = "2026-09-30T23:30:00Z";
+  const singleWith = renderTemplate(
+    "single",
+    makeModel({
+      locale: "zh-CN",
+      route: { kind: "single", content: { postType: "article", slug: "post-1", id: "id-1" } },
+      view: {
+        kind: "singular",
+        postType: "article",
+        title: "Dated Post",
+        excerpt: null,
+        publishedAt,
+        publishedOn: "2026年10月1日",
+        terms: [],
+        contentDigest: "sha256:test",
+      },
+    }),
+  );
+  assert.match(singleWith, new RegExp(`<time dateTime="${publishedAt}">2026年10月1日</time>`));
+
+  const singleWithout = renderTemplate(
+    "single",
+    makeModel({
+      route: { kind: "single", content: { postType: "article", slug: "post-1", id: "id-1" } },
+      view: {
+        kind: "singular",
+        postType: "article",
+        title: "Fallback Post",
+        excerpt: null,
+        publishedAt,
+        terms: [],
+        contentDigest: "sha256:test",
+      },
+    }),
+  );
+  assert.match(singleWithout, new RegExp(`<time dateTime="${publishedAt}">2026-09-30</time>`));
+
+  const listHtml = renderTemplate(
+    "index",
+    makeModel({
+      locale: "zh-CN",
+      route: { kind: "index" },
+      view: {
+        kind: "list",
+        heading: "Latest",
+        archive: null,
+        entries: [
+          { title: "With", path: "/with/", publishedAt, publishedOn: "2026年10月1日", excerpt: null },
+          { title: "Without", path: "/without/", publishedAt, excerpt: null },
+        ],
+        pagination: { page: 1, totalPages: 1, previousPath: null, nextPath: null },
+      },
+    }),
+  );
+  assert.match(listHtml, new RegExp(`<time class="entry-card__date" dateTime="${publishedAt}">2026年10月1日</time>`));
+  assert.match(listHtml, new RegExp(`<time class="entry-card__date" dateTime="${publishedAt}">2026-09-30</time>`));
+});

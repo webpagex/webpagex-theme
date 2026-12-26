@@ -52,7 +52,7 @@ test("defaultTheme passes validateThemeDefinition with deterministic sourceDiges
   assert.equal(res1.ok, true, JSON.stringify(res1));
   assert.equal(res2.ok, true);
   assert.equal(res1.summary.themeId, "default");
-  assert.equal(res1.summary.version, "3.1.1");
+  assert.equal(res1.summary.version, "3.1.2");
   assert.equal(res1.summary.themeApiVersion, "2");
   assert.match(res1.summary.sourceDigest, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(res1.summary.sourceDigest, res2.summary.sourceDigest);
@@ -1143,4 +1143,79 @@ test("validateThemeDefinition refuses CSS breakout payloads across all settings 
     };
   });
   assert.equal(validateThemeDefinition(fluidFalseValid).ok, true);
+});
+
+test("validateThemeDefinition and renderThemePresetCss handle fontFace unicodeRange and font-display: swap", () => {
+  const fontBytes = new Uint8Array([0x77, 0x4f, 0x46, 0x32]);
+  const withRange = cloneTheme(tDef => {
+    tDef.assets["fonts/subset.woff2"] = fontBytes;
+    tDef.settings.typography.fontFamilies[0].fontFace = [{
+      fontFamily: "Subset Sans",
+      fontWeight: "400",
+      fontStyle: "normal",
+      src: ["fonts/subset.woff2"],
+      unicodeRange: "U+0000-00FF, U+4E??",
+    }];
+  });
+  const okRes = validateThemeDefinition(withRange);
+  assert.equal(okRes.ok, true, JSON.stringify(okRes));
+  const css = renderThemePresetCss(withRange, { sourceDigest: "testdigest" });
+  assert.match(css, /@font-face \{[^}]*font-display: swap;[^}]*src: url\("\/_theme\/default\/testdigest\/fonts\/subset\.woff2"\); unicode-range: U\+0000-00FF, U\+4E\?\?; \}/);
+
+  const withoutRange = cloneTheme(tDef => {
+    tDef.assets["fonts/full.woff2"] = fontBytes;
+    tDef.settings.typography.fontFamilies[0].fontFace = [{
+      fontFamily: "Full Sans",
+      fontWeight: "400",
+      fontStyle: "normal",
+      src: ["fonts/full.woff2"],
+    }];
+  });
+  assert.equal(validateThemeDefinition(withoutRange).ok, true);
+  const fullCss = renderThemePresetCss(withoutRange, { sourceDigest: "testdigest" });
+  assert.match(fullCss, /@font-face \{[^}]*font-display: swap;[^}]*src: url\("\/_theme\/default\/testdigest\/fonts\/full\.woff2"\); \}/);
+  assert.doesNotMatch(fullCss, /unicode-range:/);
+
+  const undefinedRange = cloneTheme(tDef => {
+    tDef.assets["fonts/full.woff2"] = fontBytes;
+    tDef.settings.typography.fontFamilies[0].fontFace = [{
+      fontFamily: "Full Sans",
+      fontWeight: "400",
+      fontStyle: "normal",
+      src: ["fonts/full.woff2"],
+      unicodeRange: undefined,
+    }];
+  });
+  const undefinedRangeRes = validateThemeDefinition(undefinedRange);
+  assert.equal(undefinedRangeRes.ok, false);
+  assert.ok(undefinedRangeRes.errors.some(err => err.code === "theme_settings_invalid"), JSON.stringify(undefinedRangeRes.errors));
+
+  for (const badRange of ["U+110000", "U+200-100", "U+0020; } body { color: red }", "", "U+11????", "U+12345??", "U+00?-00F", "U+20,", `${"U+0020,".repeat(300)}U+0020`]) {
+    const bad = cloneTheme(tDef => {
+      tDef.assets["fonts/subset.woff2"] = fontBytes;
+      tDef.settings.typography.fontFamilies[0].fontFace = [{
+        fontFamily: "Subset Sans",
+        fontWeight: "400",
+        fontStyle: "normal",
+        src: ["fonts/subset.woff2"],
+        unicodeRange: badRange,
+      }];
+    });
+    const res = validateThemeDefinition(bad);
+    assert.equal(res.ok, false, `expected reject for ${JSON.stringify(badRange.slice(0, 40))}`);
+    assert.ok(res.errors.some(err => err.code === "theme_settings_invalid"), JSON.stringify(res.errors));
+  }
+
+  for (const badFace of [
+    null,
+    { fontFamily: "Subset Sans", fontWeight: "400", fontStyle: "normal", src: ["fonts/subset.woff2"], extra: true },
+  ]) {
+    const bad = cloneTheme(tDef => {
+      tDef.assets["fonts/subset.woff2"] = fontBytes;
+      tDef.settings.typography.fontFamilies[0].fontFace = [badFace];
+    });
+    const res = validateThemeDefinition(bad);
+    assert.equal(res.ok, false, `expected reject for ${JSON.stringify(badFace)}`);
+    assert.ok(res.errors.some(err => err.code === "theme_settings_invalid"), JSON.stringify(res.errors));
+  }
 });

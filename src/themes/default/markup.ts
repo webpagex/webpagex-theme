@@ -8,5 +8,5 @@ export const h = createElement;
 export type Props = ThemeComponentProps;
 /** A slot or part handed over by the runtime, placed as a child. */
 export const place = (node: ThemeNode): ReactNode => node as ReactNode;
-/** Stable, locale-neutral calendar date. */
-export const isoDate = (value: string): string => value.slice(0, 10);
+/** The day as the Site writes it, or the UTC day where Core gave none. */
+export const shownDate = (dated: { readonly publishedAt: string; readonly publishedOn?: string }): string => dated.publishedOn ?? dated.publishedAt.slice(0, 10);
