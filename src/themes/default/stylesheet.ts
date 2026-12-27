@@ -234,6 +234,10 @@ ${sectionStyles}
 .entry--single .entry-evidence, .entry--single .entry-footer { max-width: var(--measure-reading); margin-inline: auto; padding-inline: 0; }
 
 /* Core content body */
+/* A long address or word breaks rather than widening the page past a phone screen. */
+.entry-header, .entry-content, .entry-card__text { overflow-wrap: anywhere; }
+/* A table keeps its words whole: breaking anywhere would stack its cells a letter per line. On a narrow screen a wide table scrolls inside itself instead. */
+.entry-content table { overflow-wrap: normal; }
 .entry-content > :last-child { margin-bottom: 0; }
 .entry-content h2 { margin: 3rem 0 1rem; font-size: var(--size-s); line-height: 1.15; letter-spacing: -0.01em; }
 .entry-content h3 { margin: 2.25rem 0 0.75rem; font-size: 1.25rem; line-height: 1.25; }
@@ -383,6 +387,7 @@ ${declarations("action", { ...tokens.inverseAction, ...primaryFills }, inverseAc
 .entry-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 3rem 1.5rem; margin: 0; padding: 0; list-style: none; }
 .entry-list__empty { padding: 3rem; background: var(--color-surface); }
 .entry-card { position: relative; margin: 0; min-width: 0; }
+.entry-card__text { min-width: 0; }
 .entry-card:first-child { grid-column: 1 / -1; display: grid; grid-template-columns: 1.25fr 1fr; gap: 0 3rem; padding-bottom: 3rem; border-bottom: 1px solid var(--color-border); }
 .entry-card__art { position: relative; overflow: hidden; height: 18rem; margin-bottom: 1.5rem; background: var(--color-accent-surface); border-radius: var(--shape-tile); }
 .entry-card__art > img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -460,6 +465,7 @@ ${interactionStyles}
   .entry--landing > .entry-content--sections > .is-style-lead-image img { aspect-ratio: 1.6; }
   .wpx-hero-split:has(.wpx-hero-media) { grid-template-columns: minmax(0, 1fr); }
   .wpx-columns-2, .wpx-columns-3, .wpx-columns-4 { grid-template-columns: minmax(0, 1fr); }
+  .entry-content table:not(.is-style-structured-panel > table) { display: block; max-width: 100%; overflow-x: auto; }
 }
 ${pageStyles}
 
