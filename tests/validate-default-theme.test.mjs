@@ -52,11 +52,14 @@ test("defaultTheme passes validateThemeDefinition with deterministic sourceDiges
   assert.equal(res1.ok, true, JSON.stringify(res1));
   assert.equal(res2.ok, true);
   assert.equal(res1.summary.themeId, "default");
-  assert.equal(res1.summary.version, "3.1.3");
+  assert.equal(res1.summary.version, "3.1.4");
   assert.equal(res1.summary.themeApiVersion, "2");
   assert.match(res1.summary.sourceDigest, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(res1.summary.sourceDigest, res2.summary.sourceDigest);
   assert.equal(res1.summary.sourceDigest, themeSourceDigest(DEFAULT_THEME_DIR));
+
+  assert.match(defaultTheme.stylesheet, /body > header\s*\{[^}]*max-width:\s*var\(--measure-reading\)/);
+  assert.match(defaultTheme.stylesheet, /body > header a\s*\{[^}]*min-height:\s*var\(--measure-control\)/);
 
   assert.match(defaultTheme.stylesheet, /\.entry-header,\s*\.entry-content,\s*\.entry-card__text\s*\{\s*overflow-wrap:\s*anywhere;\s*\}/);
   assert.match(defaultTheme.stylesheet, /\.entry-content table\s*\{\s*overflow-wrap:\s*normal;\s*\}/);
