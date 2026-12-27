@@ -52,11 +52,15 @@ test("defaultTheme passes validateThemeDefinition with deterministic sourceDiges
   assert.equal(res1.ok, true, JSON.stringify(res1));
   assert.equal(res2.ok, true);
   assert.equal(res1.summary.themeId, "default");
-  assert.equal(res1.summary.version, "3.1.2");
+  assert.equal(res1.summary.version, "3.1.3");
   assert.equal(res1.summary.themeApiVersion, "2");
   assert.match(res1.summary.sourceDigest, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(res1.summary.sourceDigest, res2.summary.sourceDigest);
   assert.equal(res1.summary.sourceDigest, themeSourceDigest(DEFAULT_THEME_DIR));
+
+  assert.match(defaultTheme.stylesheet, /\.entry-header,\s*\.entry-content,\s*\.entry-card__text\s*\{\s*overflow-wrap:\s*anywhere;\s*\}/);
+  assert.match(defaultTheme.stylesheet, /\.entry-content table\s*\{\s*overflow-wrap:\s*normal;\s*\}/);
+  assert.match(defaultTheme.stylesheet, /\.entry-content table:not\(\.is-style-structured-panel > table\)\s*\{\s*display:\s*block;\s*max-width:\s*100%;\s*overflow-x:\s*auto;\s*\}/);
 
   const css = renderThemePresetCss(defaultTheme, { sourceDigest: res1.summary.sourceDigest });
   assert.ok(css.startsWith("@layer wpx-theme, wpx-site;\n"));

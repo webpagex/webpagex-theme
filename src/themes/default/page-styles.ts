@@ -134,11 +134,11 @@ ${leadBlock} { grid-column: 7 / -1; grid-row: 1; align-self: center; margin: 0; 
 ${articleWithCover} {
   display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 0 var(--component-card-gap);
 }
-${articleWithCover} > .entry-header { grid-column: 1 / 6; grid-row: 1; text-align: left; margin: 0; align-self: center; }
+${articleWithCover} > .entry-header { grid-column: 1 / 6; grid-row: 1; text-align: left; margin: 0; align-self: center; min-width: 0; }
 ${articleWithCover} .entry-title { font-size: var(--size-l); }
 ${articleWithCover} .entry-header .term-list { justify-content: flex-start; }
 ${articleWithCover} > .entry-content { display: contents; }
-${articleWithCover} > .entry-content > * { grid-column: 5 / -1; width: 100%; max-width: var(--measure-reading); min-width: 0; overflow-wrap: anywhere; }
+${articleWithCover} > .entry-content > * { grid-column: 5 / -1; width: 100%; max-width: var(--measure-reading); min-width: 0; }
 ${articleWithCover} > .entry-content > .is-style-lead-image {
   grid-column: 7 / -1; grid-row: 1; max-width: none; margin: 0; align-self: center;
 }
