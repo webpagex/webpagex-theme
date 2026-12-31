@@ -1,7 +1,7 @@
 // Default serves corporate marketing sites with a campaign homepage,
 // product and solution Pages, and a news area. This is its closed template map.
 import type { ThemeDefinition } from "../../contract/theme-api.ts";
-import { EntryList } from "./parts/entry-list.ts";
+import { EntryList, SectionEntryList } from "./parts/entry-list.ts";
 import { Footer } from "./parts/footer.ts";
 import { Header } from "./parts/header.ts";
 import { Menu } from "./parts/menu.ts";
@@ -18,7 +18,7 @@ import { FeaturePage, Page, ResourcePage, ShortPost, ShowcasePage, Single, Solut
 
 export const defaultTheme: ThemeDefinition = {
   themeId: "default",
-  version: "3.1.5",
+  version: "3.1.6",
   themeApiVersion: "2",
   compatibility: {
     platformContractVersion: "webpagex-theme-platform/v2",
@@ -68,6 +68,7 @@ export const defaultTheme: ThemeDefinition = {
     "footer": "footer",
     "part-menu": "menu",
     "part-entry-list": "entry-list",
+    "part-entry-list-section": "entry-list-section",
     "part-pagination": "pagination",
   },
   components: {
@@ -88,6 +89,7 @@ export const defaultTheme: ThemeDefinition = {
     "footer": Footer,
     "menu": Menu,
     "entry-list": EntryList,
+    "entry-list-section": SectionEntryList,
     "pagination": Pagination,
   },
   stylesheet,
