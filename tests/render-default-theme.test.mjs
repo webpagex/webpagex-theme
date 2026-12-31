@@ -61,7 +61,10 @@ function renderTemplate(templateKey, model) {
   });
 
   const part = (name, variant) => {
-    const partId = defaultTheme.templates[`part-${name}`] ?? defaultTheme.templates[name];
+    const partId =
+      (variant ? defaultTheme.templates[`part-${name}-${variant}`] ?? defaultTheme.templates[`${name}-${variant}`] : undefined) ??
+      defaultTheme.templates[`part-${name}`] ??
+      defaultTheme.templates[name];
     const PartComponent = partId ? defaultTheme.components[partId] : undefined;
     if (!PartComponent) return null;
     return createElement(PartComponent, { model, slots, part, ...(variant ? { variant } : {}) });
@@ -181,6 +184,13 @@ test("list templates (index, archive, front-page fallback) omit singular slots a
     assert.doesNotMatch(html, /CANONICAL_DISCLOSURE_SLOT/, tmpl);
     assert.match(html, /<img[^>]+src="\/_media\/logo\.svg"/, tmpl);
     assert.match(html, /First story/, tmpl);
+    if (tmpl === "front-page") {
+      assert.match(html, /<h2 class="section__title">.*<h3 class="entry-card__title">/s, tmpl);
+      assert.doesNotMatch(html, /<h2 class="entry-card__title">/, tmpl);
+    } else {
+      assert.match(html, /<h2 class="entry-card__title">/, tmpl);
+      assert.doesNotMatch(html, /<h3 class="entry-card__title">/, tmpl);
+    }
     assertScriptlessAndEscaped(html, tmpl);
   }
 });

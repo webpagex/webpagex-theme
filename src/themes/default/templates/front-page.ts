@@ -16,7 +16,7 @@ export function FrontPage(props: Props): ReactNode {
       hero(props, "landing", { title: model.site.name, lead: model.site.tagline, action: true }),
       h("section", { className: "section" },
         h("h2", { className: "section__title" }, text.latest),
-        place(props.part("entry-list")), place(props.part("pagination"))));
+        place(props.part("entry-list", "section")), place(props.part("pagination"))));
   }
   return frame(props, "front",
     h("article", { className: "entry entry--landing" },

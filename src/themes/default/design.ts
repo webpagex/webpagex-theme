@@ -121,6 +121,7 @@ export const defaultTemplateParts: readonly ThemeTemplatePart[] = [
   { key: "footer", title: text("Footer"), area: "footer" },
   { key: "menu", title: text("Menu"), area: "uncategorized" },
   { key: "entry-list", title: text("Entry list"), area: "uncategorized" },
+  { key: "entry-list-section", title: text("Entry list under a section heading"), area: "uncategorized" },
   { key: "pagination", title: text("Pagination"), area: "uncategorized" },
 ];
 
