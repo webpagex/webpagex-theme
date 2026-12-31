@@ -18,7 +18,7 @@ import { FeaturePage, Page, ResourcePage, ShortPost, ShowcasePage, Single, Solut
 
 export const defaultTheme: ThemeDefinition = {
   themeId: "default",
-  version: "3.1.4",
+  version: "3.1.5",
   themeApiVersion: "2",
   compatibility: {
     platformContractVersion: "webpagex-theme-platform/v2",

@@ -70,6 +70,8 @@ body > main { max-width: var(--measure-reading); margin: 0 auto; padding: var(--
 body > header { max-width: var(--measure-reading); margin: 0 auto; padding: var(--space-sm) var(--measure-gutter) 0; }
 body > header p { margin: 0; }
 body > header a { display: inline-flex; align-items: center; min-height: var(--measure-control); font-weight: 600; text-decoration: none; }
+/* Under that header the page's title follows its home link closely, not a whole section below. */
+body > header + main { padding-top: var(--space-xl); }
 ::selection { background: var(--color-selection); color: var(--color-selection-text); }
 a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
 :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; border-radius: var(--shape-focus); }
